@@ -22,7 +22,7 @@ tell people to reload once the rollout is done.
   sending one JSON event per changed page (content, created, renamed,
   moved, archived, restored, purged) about once a second, and reconnecting
   when the connection drops. Delivery is at most once; read
-  docs/change-event-hook.md before building a receiver. (#TBD)
+  docs/change-event-hook.md before building a receiver. (#114)
 - API keys can be limited to one page and its subpages, present and
   future (Settings → API keys → **Pages**), so a script or agent working
   on one project can't read or change anything else in the workspace,
