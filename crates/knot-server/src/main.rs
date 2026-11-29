@@ -204,7 +204,7 @@ async fn run_server(cfg: Config) {
                     )
                     .with_dirty_tx(dirty_tx);
                     if let Some((events, _)) = &change_events {
-                        rooms = rooms.with_local_change_tx(events.content_sender());
+                        rooms = rooms.with_local_change_sink(events.content_sink());
                     }
                     let rooms = std::sync::Arc::new(rooms);
                     knot_crdt::spawn_gc(pool.clone(), snapshots, knot_history::BUILDER_VERSION);

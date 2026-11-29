@@ -54,7 +54,9 @@ async fn replica(
         POLICY,
         Duration::from_secs(3600),
     )
-    .with_local_change_tx(local_tx)
+    .with_local_change_sink(std::sync::Arc::new(move |doc_id| {
+        let _ = local_tx.try_send(doc_id);
+    }))
     .with_dirty_tx(dirty_tx);
     (Arc::new(rooms), local_rx, dirty_rx)
 }

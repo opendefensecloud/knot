@@ -77,10 +77,10 @@ impl Pending {
     }
 }
 
-fn dropped(reason: &'static str, n: usize) {
-    if n > 0 {
+fn dropped(reason: &'static str, count: usize) {
+    if count > 0 {
         metrics::counter!("knot_change_event_hook_events_dropped_total", "reason" => reason)
-            .increment(n as u64);
+            .increment(count as u64);
     }
 }
 
@@ -112,7 +112,7 @@ async fn flush(
                 }
                 Err(e) => {
                     tracing::warn!(error = ?e, %doc_id, "change event hook: workspace lookup failed");
-                    dropped("send_failed", 1);
+                    dropped("lookup_failed", 1);
                     continue;
                 }
             },
@@ -127,11 +127,11 @@ async fn flush(
     if messages.is_empty() {
         return;
     }
-    let n = messages.len();
+    let message_count = messages.len();
     match out.try_send(Batch { epoch, messages }) {
         Ok(()) => {}
-        Err(mpsc::error::TrySendError::Full(_)) => dropped("queue_full", n),
-        Err(mpsc::error::TrySendError::Closed(_)) => dropped("disconnected", n),
+        Err(mpsc::error::TrySendError::Full(_)) => dropped("queue_full", message_count),
+        Err(mpsc::error::TrySendError::Closed(_)) => dropped("disconnected", message_count),
     }
 }
 
@@ -154,8 +154,13 @@ pub(super) async fn run(
                 flush(pending.take(), &out, &connected, docs.as_ref()).await;
                 return;
             }
-            Some(c) = lifecycle_rx.recv() => {
-                pending.push(c.doc_id, c.kind, Some(c.workspace_id), Instant::now());
+            Some(lifecycle_change) = lifecycle_rx.recv() => {
+                pending.push(
+                    lifecycle_change.doc_id,
+                    lifecycle_change.kind,
+                    Some(lifecycle_change.workspace_id),
+                    Instant::now(),
+                );
             }
             Some(doc_id) = content_rx.recv() => {
                 pending.push(doc_id, ChangeKind::Content, None, Instant::now());
@@ -209,6 +214,33 @@ mod tests {
         )
         .await;
         assert!(rx.try_recv().is_err(), "nothing sent while disconnected");
+    }
+
+    /// A failed workspace lookup is told apart from a failed send: a
+    /// database outage must not point operators at the receiver.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_failed_workspace_lookup_is_counted_as_such() {
+        // Nothing listens there: every lookup fails.
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(200))
+            .connect_lazy("postgres://unused@127.0.0.1:1/unused")
+            .unwrap();
+        let docs = knot_storage::PgDocStore::new(pool);
+        let (tx, _rx) = mpsc::channel(4);
+        let connected = AtomicU64::new(1);
+        let counters = crate::change_events::tests::Counters::default();
+        let _guard = metrics::set_default_local_recorder(&counters);
+        flush(
+            vec![(Uuid::new_v4(), ChangeKind::Content, None)],
+            &tx,
+            &connected,
+            &docs,
+        )
+        .await;
+        assert_eq!(
+            *counters.0.lock().unwrap(),
+            ["knot_change_event_hook_events_dropped_total{reason=lookup_failed}"]
+        );
     }
 
     #[test]

@@ -71,7 +71,7 @@ pub(crate) struct Lifecycle {
 }
 
 /// Configuration of the hook; `spawn` starts it.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Hook {
     pub(crate) url: String,
     pub(crate) token: Option<String>,
@@ -82,6 +82,24 @@ pub struct Hook {
     pub(crate) connect_timeout: Duration,
     pub(crate) send_timeout: Duration,
     pub(crate) queue_capacity: usize,
+}
+
+/// Hides the bearer token, so no `?hook` in a log line or a failed test
+/// assertion shows it.
+impl std::fmt::Debug for Hook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hook")
+            .field("url", &self.url)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .field("backoff_min", &self.backoff_min)
+            .field("backoff_max", &self.backoff_max)
+            .field("window", &self.window)
+            .field("ping_interval", &self.ping_interval)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("send_timeout", &self.send_timeout)
+            .field("queue_capacity", &self.queue_capacity)
+            .finish()
+    }
 }
 
 impl Hook {
@@ -132,16 +150,16 @@ impl Hook {
         self.ping_interval = every;
         self
     }
-    pub fn connect_timeout(mut self, d: Duration) -> Self {
-        self.connect_timeout = d;
+    pub fn connect_timeout(mut self, timeout: Duration) -> Self {
+        self.connect_timeout = timeout;
         self
     }
-    pub fn send_timeout(mut self, d: Duration) -> Self {
-        self.send_timeout = d;
+    pub fn send_timeout(mut self, timeout: Duration) -> Self {
+        self.send_timeout = timeout;
         self
     }
-    pub fn queue_capacity(mut self, n: usize) -> Self {
-        self.queue_capacity = n.max(1);
+    pub fn queue_capacity(mut self, capacity: usize) -> Self {
+        self.queue_capacity = capacity.max(1);
         self
     }
 
@@ -254,9 +272,18 @@ impl ChangeEvents {
             self.emit(workspace_id, doc_id, kind);
         }
     }
-    /// Sender for `knot_crdt::Rooms::with_local_change_tx`.
-    pub fn content_sender(&self) -> mpsc::Sender<Uuid> {
-        self.content_tx.clone()
+    /// Sink for `knot_crdt::Rooms::with_local_change_sink`: queues the
+    /// content change, or counts it as dropped when the queue is full.
+    pub fn content_sink(&self) -> knot_crdt::LocalChangeSink {
+        let content_tx = self.content_tx.clone();
+        Arc::new(move |doc_id| match content_tx.try_send(doc_id) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                metrics::counter!("knot_change_event_hook_events_dropped_total", "reason" => "queue_full")
+                    .increment(1);
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {}
+        })
     }
     pub fn instance_id(&self) -> Uuid {
         self.instance_id
@@ -266,6 +293,92 @@ impl ChangeEvents {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Remembers the key of every counter increment.
+    #[derive(Default)]
+    pub(super) struct Counters(pub std::sync::Mutex<Vec<String>>);
+
+    impl metrics::Recorder for Counters {
+        fn describe_counter(
+            &self,
+            _: metrics::KeyName,
+            _: Option<metrics::Unit>,
+            _: metrics::SharedString,
+        ) {
+        }
+        fn describe_gauge(
+            &self,
+            _: metrics::KeyName,
+            _: Option<metrics::Unit>,
+            _: metrics::SharedString,
+        ) {
+        }
+        fn describe_histogram(
+            &self,
+            _: metrics::KeyName,
+            _: Option<metrics::Unit>,
+            _: metrics::SharedString,
+        ) {
+        }
+        fn register_counter(
+            &self,
+            key: &metrics::Key,
+            _: &metrics::Metadata<'_>,
+        ) -> metrics::Counter {
+            let labels: Vec<String> = key
+                .labels()
+                .map(|label| format!("{}={}", label.key(), label.value()))
+                .collect();
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("{}{{{}}}", key.name(), labels.join(",")));
+            metrics::Counter::noop()
+        }
+        fn register_gauge(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+            metrics::Gauge::noop()
+        }
+        fn register_histogram(
+            &self,
+            _: &metrics::Key,
+            _: &metrics::Metadata<'_>,
+        ) -> metrics::Histogram {
+            metrics::Histogram::noop()
+        }
+    }
+
+    /// A content change dropped on a full queue is counted, like a
+    /// lifecycle one: operators rely on the counter to know a reconcile is
+    /// due.
+    #[test]
+    fn a_content_change_dropped_on_a_full_queue_is_counted() {
+        let (lifecycle_tx, _lifecycle_rx) = mpsc::channel(1);
+        let (content_tx, _content_rx) = mpsc::channel(1);
+        let events = ChangeEvents {
+            lifecycle_tx,
+            content_tx,
+            instance_id: Uuid::nil(),
+        };
+        let sink = events.content_sink();
+        let counters = Counters::default();
+        metrics::with_local_recorder(&counters, || {
+            sink(Uuid::new_v4());
+            sink(Uuid::new_v4());
+        });
+        assert_eq!(
+            *counters.0.lock().unwrap(),
+            ["knot_change_event_hook_events_dropped_total{reason=queue_full}"]
+        );
+    }
+
+    #[test]
+    fn debug_does_not_show_the_token() {
+        let shown = format!("{:?}", Hook::new("ws://x").token(Some("s3cret".into())));
+        assert!(!shown.contains("s3cret"), "{shown}");
+        assert!(shown.contains("<redacted>"), "{shown}");
+        let shown = format!("{:?}", Hook::new("ws://x"));
+        assert!(shown.contains("token: None"), "{shown}");
+    }
 
     #[test]
     fn off_without_url() {

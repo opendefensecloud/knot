@@ -142,7 +142,7 @@ Metrics (on knot's metrics endpoint, if enabled):
 |--------|-----------------|---------|
 | `knot_change_event_hook_connected` | gauge | 1 while this pod is connected to the receiver, else 0. |
 | `knot_change_event_hook_events_sent_total` | counter | Events written to the connection. |
-| `knot_change_event_hook_events_dropped_total` | counter, `reason` = `queue_full`, `disconnected`, `send_failed` | Events dropped before they were sent. |
+| `knot_change_event_hook_events_dropped_total` | counter, `reason` = `queue_full`, `disconnected`, `send_failed`, `lookup_failed` | Events dropped before they were sent. `send_failed`: the write to the receiver failed. `lookup_failed`: knot could not read the page's workspace from its database. |
 | `knot_change_event_hook_connects_total` | counter, `result` = `ok`, `error` | Connection attempts. |
 
 Log lines, from the `knot-server` process:

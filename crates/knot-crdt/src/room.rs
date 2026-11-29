@@ -452,9 +452,9 @@ pub struct Room {
     /// Fires after the writer confirms a successful persist; consumers
     /// debounce + reindex tasks for the doc.
     dirty_tx: Option<mpsc::Sender<Uuid>>,
-    /// Change event hook notifier (see [`crate::Rooms::with_local_change_tx`]).
+    /// Change event hook notifier (see [`crate::Rooms::with_local_change_sink`]).
     /// Fires only in [`Room::on_applied`]: updates this replica persisted.
-    local_change_tx: Option<mpsc::Sender<Uuid>>,
+    local_change: Option<crate::LocalChangeSink>,
     /// Set when the room evicts itself after applying an update it then
     /// refused: one that nested the page past
     /// [`crate::nesting::MAX_NESTING`] (the authoritative post-apply check),
@@ -530,7 +530,7 @@ struct RoomDeps {
     snapshots: Arc<dyn knot_storage::SnapshotStore>,
     policy: crate::snapshot::SnapshotPolicy,
     dirty_tx: Option<mpsc::Sender<Uuid>>,
-    local_change_tx: Option<mpsc::Sender<Uuid>>,
+    local_change: Option<crate::LocalChangeSink>,
 }
 
 impl Room {
@@ -575,7 +575,7 @@ impl Room {
         snapshots: Arc<dyn knot_storage::SnapshotStore>,
         policy: crate::snapshot::SnapshotPolicy,
         dirty_tx: Option<mpsc::Sender<Uuid>>,
-        local_change_tx: Option<mpsc::Sender<Uuid>>,
+        local_change: Option<crate::LocalChangeSink>,
         limits: WriterLimits,
     ) -> Result<RoomHandle, BootError> {
         let deps = RoomDeps {
@@ -587,7 +587,7 @@ impl Room {
             snapshots,
             policy,
             dirty_tx,
-            local_change_tx,
+            local_change,
         };
         let booted = Self::boot(&deps).await?;
         let (persist_tx, persist_rx) = mpsc::channel::<PersistJob>(1024);
@@ -643,7 +643,7 @@ impl Room {
             snapshots,
             policy,
             dirty_tx,
-            local_change_tx: None,
+            local_change: None,
         };
         let booted = Self::boot(&deps).await?;
         let (persist_tx, persist_rx) = mpsc::channel::<PersistJob>(1024);
@@ -731,7 +731,7 @@ impl Room {
             policy: deps.policy,
             snap_state,
             dirty_tx: deps.dirty_tx,
-            local_change_tx: deps.local_change_tx,
+            local_change: deps.local_change.clone(),
             evicted: false,
             parked: booted.parked,
             in_flight_parked: VecDeque::new(),
@@ -1358,8 +1358,8 @@ impl Room {
         // The change event hook: only this replica's own persists, so a
         // change is reported by the pod it happened on (spec D5). Not in
         // the bus path below.
-        if let Some(tx) = &self.local_change_tx {
-            let _ = tx.try_send(self.doc_id);
+        if let Some(local_change) = &self.local_change {
+            local_change(self.doc_id);
         }
         if self.snap_state.updates_since_snapshot >= self.policy.every_n {
             self.snapshot(false).await;
