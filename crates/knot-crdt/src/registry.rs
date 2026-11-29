@@ -126,7 +126,7 @@ pub struct Rooms {
     /// Optional notifier fired with the room's `doc_id` after each persist
     /// of an update applied **on this replica** (never for rows received
     /// over the bus). Feeds the change event hook in knot-server.
-    local_change_tx: Option<mpsc::Sender<Uuid>>,
+    local_change: Option<crate::LocalChangeSink>,
     acl_epochs: AclEpochs,
     writer_limits: WriterLimits,
 }
@@ -151,7 +151,7 @@ impl Rooms {
             policy,
             idle_evict,
             dirty_tx: None,
-            local_change_tx: None,
+            local_change: None,
             acl_epochs: AclEpochs::new(),
             writer_limits: WriterLimits::default(),
         }
@@ -166,9 +166,10 @@ impl Rooms {
     }
 
     /// Builder: attach a notifier for updates applied and persisted on this
-    /// replica only (see the field). `try_send`; a full channel drops.
-    pub fn with_local_change_tx(mut self, tx: mpsc::Sender<Uuid>) -> Self {
-        self.local_change_tx = Some(tx);
+    /// replica only (see the field). It is called on the room actor, so it
+    /// must not block; the hook's sink queues the change or counts the drop.
+    pub fn with_local_change_sink(mut self, sink: crate::LocalChangeSink) -> Self {
+        self.local_change = Some(sink);
         self
     }
 
@@ -240,7 +241,7 @@ impl Rooms {
             self.snapshots.clone(),
             self.policy,
             self.dirty_tx.clone(),
-            self.local_change_tx.clone(),
+            self.local_change.clone(),
             self.writer_limits,
         )
         .await?;

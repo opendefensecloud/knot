@@ -401,7 +401,9 @@ impl Config {
         }
         if !self.change_event_hook_url.is_empty() {
             match url::Url::parse(&self.change_event_hook_url) {
-                Ok(u) if matches!(u.scheme(), "ws" | "wss") && u.host().is_some() => {}
+                Ok(parsed_url)
+                    if matches!(parsed_url.scheme(), "ws" | "wss")
+                        && parsed_url.host().is_some() => {}
                 _ => {
                     return Err(ConfigError::Invalid(
                         "KNOT_CHANGE_EVENT_HOOK_URL must be a ws:// or wss:// URL".into(),

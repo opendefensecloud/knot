@@ -108,7 +108,7 @@ async fn pod_with(
     let mut tasks = None;
     if let Some(hook) = hook {
         let (events, running) = hook.spawn(state.docs.clone().unwrap());
-        rooms = rooms.with_local_change_tx(events.content_sender());
+        rooms = rooms.with_local_change_sink(events.content_sink());
         state.change_events = Some(events);
         tasks = Some(running);
     }

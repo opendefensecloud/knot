@@ -289,7 +289,7 @@ fn describe_change_event_hook_metrics() {
     );
     describe_counter!(
         "knot_change_event_hook_events_dropped_total",
-        "Change events dropped (reason: queue_full, disconnected, send_failed)"
+        "Change events dropped (reason: queue_full, disconnected, send_failed, lookup_failed)"
     );
     describe_counter!(
         "knot_change_event_hook_connects_total",
