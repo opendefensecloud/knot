@@ -151,7 +151,9 @@ Log lines, from the `knot-server` process:
 | warn | `change event hook: connection lost, reconnecting` | An open connection ended. |
 | warn | `change event hook: receiver stopped answering pings` | Two pings went unanswered. |
 
-The token is never logged, not even at `trace` level.
+The token is not logged, not even at `trace` level, unless you explicitly
+enable `trace` for `tungstenite` or one of its modules (for example
+`RUST_LOG=tungstenite=trace`).
 
 ## Minimal receiver
 
