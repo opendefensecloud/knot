@@ -80,6 +80,9 @@ changed, not as a log of what happened.
   nothing. A page edited a hundred times in a second yields one `content`
   event. A page created and edited in the same window yields two events,
   `created` and `content`, with the same `at`.
+- The events of one window come in the order of each one's last change. A
+  page archived, restored and archived again inside one window yields
+  `restored` and then `archived`: its last event tells its final state.
 - knot does not replay events. An event is lost if the connection is down
   when its window closes, if the connection drops while it is being sent, if
   knot crashes first, or if knot's internal queue (4096 entries) is full.
