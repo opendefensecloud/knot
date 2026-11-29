@@ -8,11 +8,11 @@ use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::http::{Request, StatusCode};
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
 use knot_auth::{Hasher, Throttle};
 use knot_crdt::{Rooms, SnapshotPolicy, YrsEngine};
-use knot_server::change_events::Hook;
+use knot_server::change_events::{Hook, HookTasks};
 use knot_server::{AppState, router_with_state};
 use knot_storage::{PgSnapshotStore, PgUpdatesStore, SnapshotStore, UpdatesStore, WorkspaceRole};
 use serde_json::{Value, json};
@@ -69,6 +69,8 @@ struct Pod {
     app: axum::Router,
     /// `"sid=…; csrf=…|<csrf token>"`.
     session: String,
+    /// The hook's tasks, when the replica has a hook.
+    hook: Option<HookTasks>,
 }
 
 async fn pod(db: &knot_test_support::TestDb, hook: Option<Hook>) -> Pod {
@@ -103,10 +105,12 @@ async fn pod_with(
     if let Some(tx) = dirty_tx {
         rooms = rooms.with_dirty_tx(tx);
     }
+    let mut tasks = None;
     if let Some(hook) = hook {
-        let events = hook.spawn(state.docs.clone().unwrap(), state.shutdown.clone());
+        let (events, running) = hook.spawn(state.docs.clone().unwrap());
         rooms = rooms.with_local_change_tx(events.content_sender());
         state.change_events = Some(events);
+        tasks = Some(running);
     }
     state.bus = Some(bus);
     state.rooms_v2 = Some(Arc::new(rooms));
@@ -116,6 +120,7 @@ async fn pod_with(
         state,
         app,
         session,
+        hook: tasks,
     }
 }
 
@@ -542,10 +547,10 @@ async fn shutdown_closes_and_stays_closed() {
     let db = knot_test_support::fresh_db().await;
     seed(&db.pool).await;
     let (listener, url) = receiver().await;
-    let pod = pod(&db, Some(test_hook(&url))).await;
+    let mut pod = pod(&db, Some(test_hook(&url))).await;
     let mut ws = accept(&listener).await;
     expect_hello(&mut ws).await;
-    pod.state.shutdown.cancel();
+    let stopping = tokio::spawn(pod.hook.take().unwrap().shutdown(Duration::from_secs(3)));
     let frame = timeout(Duration::from_secs(5), ws.next())
         .await
         .expect("close in time");
@@ -559,6 +564,82 @@ async fn shutdown_closes_and_stays_closed() {
             .is_err(),
         "no reconnect after shutdown"
     );
+    timeout(Duration::from_secs(5), stopping)
+        .await
+        .expect("hook stopped within its grace")
+        .unwrap();
+}
+
+/// A rolling deploy loses nothing the pod still knows: the process's
+/// shutdown (which starts the HTTP and room drain) leaves the hook running,
+/// so a change persisted during the drain is reported, and stopping the
+/// hook afterwards flushes the open window before the goodbye.
+#[tokio::test(flavor = "multi_thread")]
+async fn shutdown_reports_the_open_window_and_changes_during_the_drain() {
+    // Longer than the test: only the shutdown can close this window.
+    let window = Duration::from_secs(60);
+    let db = knot_test_support::fresh_db().await;
+    seed(&db.pool).await;
+    let (listener, url) = receiver().await;
+    let mut pod = pod(&db, Some(test_hook(&url).window(window))).await;
+    let mut ws = accept(&listener).await;
+    expect_hello(&mut ws).await;
+
+    let before = create_doc(&pod, "before the signal", None).await;
+    // SIGTERM: the process token goes first, the drain follows.
+    pod.state.shutdown.cancel();
+    let during = create_doc(&pod, "during the drain", None).await;
+    // The drain is over: the hook stops last.
+    let stopping = tokio::spawn(pod.hook.take().unwrap().shutdown(Duration::from_secs(3)));
+
+    let mut created = HashSet::new();
+    timeout(CYCLE, async {
+        loop {
+            match ws.next().await.expect("open").expect("frame") {
+                Message::Text(t) => {
+                    let ev: Value = serde_json::from_str(t.as_str()).unwrap();
+                    assert_eq!(ev["kind"], "created", "{ev}");
+                    created.insert(uuid_of(&ev, "doc_id"));
+                }
+                Message::Ping(_) | Message::Pong(_) => {}
+                Message::Close(_) => break,
+                other => panic!("unexpected frame {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("close in time");
+    assert_eq!(
+        created,
+        HashSet::from([before, during]),
+        "before the goodbye"
+    );
+    timeout(Duration::from_secs(5), stopping)
+        .await
+        .expect("hook stopped within its grace")
+        .unwrap();
+}
+
+/// A Close frame from the receiver is answered (RFC 6455 §5.5.1), and the
+/// hook reconnects.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_close_from_the_receiver_is_answered() {
+    let db = knot_test_support::fresh_db().await;
+    seed(&db.pool).await;
+    let (listener, url) = receiver().await;
+    let _pod = pod(&db, Some(test_hook(&url))).await;
+    let mut ws = accept(&listener).await;
+    expect_hello(&mut ws).await;
+    ws.send(Message::Close(None)).await.unwrap();
+    let reply = timeout(Duration::from_secs(5), ws.next())
+        .await
+        .expect("reply in time");
+    assert!(
+        matches!(reply, Some(Ok(Message::Close(_)))),
+        "got {reply:?}"
+    );
+    let mut again = accept(&listener).await;
+    expect_hello(&mut again).await;
 }
 
 /// Read until `kind` arrives for every page in `docs` (other events skipped).

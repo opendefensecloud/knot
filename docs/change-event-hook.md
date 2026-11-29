@@ -67,7 +67,8 @@ then `page_changed` frames.
 
 Ignore messages whose `type` you do not know, and events whose `kind` you
 do not know. knot may add both later. knot does not read what you send
-back, except WebSocket pong and close frames.
+back, except WebSocket pong and close frames. knot answers a close frame
+with its own and then reconnects.
 
 ## Delivery guarantees
 
@@ -81,7 +82,11 @@ changed, not as a log of what happened.
   `created` and `content`, with the same `at`.
 - knot does not replay events. An event is lost if the connection is down
   when its window closes, if the connection drops while it is being sent, if
-  knot restarts first, or if knot's internal queue (4096 entries) is full.
+  knot crashes first, or if knot's internal queue (4096 entries) is full.
+- On a graceful shutdown (a deploy, scale-down, SIGTERM) knot reports what it
+  still holds before it closes the connection: the open window and the
+  changes persisted while it drains. It allows itself 3 seconds for that;
+  whatever is not sent by then is lost.
 - Events from different connections have no defined order.
 - Restricted pages are included. The hook sees every change in every
   workspace, so a `content` event can name a page that your API key cannot

@@ -159,8 +159,9 @@ async fn run_server(cfg: Config) {
         None
     };
 
-    // The process's one shutdown token: drives the change event hook, the
-    // collab sockets and the graceful shutdown (assigned to AppState below).
+    // The process's one shutdown token: drives the collab sockets and the
+    // graceful shutdown (assigned to AppState below). The change event hook
+    // has its own, stopped after the drain (step 6).
     let shutdown = tokio_util::sync::CancellationToken::new();
 
     // 3b. CRDT bus + Rooms registry (only when a real pool exists).
@@ -189,10 +190,9 @@ async fn run_server(cfg: Config) {
                     let change_events =
                         knot_server::change_events::Hook::from_config(&cfg).map(|hook| {
                             tracing::info!("change event hook enabled");
-                            hook.spawn(
-                                std::sync::Arc::new(knot_storage::PgDocStore::new(pool.clone())),
-                                shutdown.clone(),
-                            )
+                            hook.spawn(std::sync::Arc::new(knot_storage::PgDocStore::new(
+                                pool.clone(),
+                            )))
                         });
                     let mut rooms = knot_crdt::Rooms::new(
                         std::sync::Arc::new(knot_crdt::YrsEngine),
@@ -203,7 +203,7 @@ async fn run_server(cfg: Config) {
                         std::time::Duration::from_secs(cfg.room_idle_evict_sec as u64),
                     )
                     .with_dirty_tx(dirty_tx);
-                    if let Some(events) = &change_events {
+                    if let Some((events, _)) = &change_events {
                         rooms = rooms.with_local_change_tx(events.content_sender());
                     }
                     let rooms = std::sync::Arc::new(rooms);
@@ -228,10 +228,14 @@ async fn run_server(cfg: Config) {
                 Option<std::sync::Arc<knot_crdt::Rooms>>,
                 Option<tokio::sync::mpsc::Receiver<uuid::Uuid>>,
                 Option<std::sync::Arc<dyn knot_storage::UpdatesStore>>,
-                Option<knot_server::change_events::ChangeEvents>,
+                Option<(
+                    knot_server::change_events::ChangeEvents,
+                    knot_server::change_events::HookTasks,
+                )>,
             ) = (None, None, None, None, None);
             none
         };
+    let (change_events, change_event_hook) = change_events.unzip();
 
     // 3c. BoardRooms registry — wired to the same Bus as the document Rooms
     //     so board edits converge across pods via Postgres LISTEN/NOTIFY.
@@ -395,6 +399,12 @@ async fn run_server(cfg: Config) {
     if let Some(rooms) = rooms {
         let pending = rooms.drain_all(knot_crdt::SHUTDOWN_DRAIN).await;
         tracing::info!(pending, "page writers drained");
+    }
+    // Last, so changes persisted during the drain are reported: the hook
+    // flushes its open window and says goodbye.
+    if let Some(hook) = change_event_hook {
+        hook.shutdown(knot_server::change_events::SHUTDOWN_GRACE)
+            .await;
     }
     // The builder released its leases when the token was cancelled; wait
     // briefly so that statement is not cut off by the exit.

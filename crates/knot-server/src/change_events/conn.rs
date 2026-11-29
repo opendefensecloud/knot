@@ -174,6 +174,51 @@ async fn goodbye(mut socket: Socket) -> End {
     End::Shutdown
 }
 
+/// Send `batch` when it was flushed for this connection (`epoch`); a batch
+/// of an earlier connection is dropped. `false` when the connection failed.
+async fn send_batch(socket: &mut Socket, batch: Batch, epoch: u64, cfg: &ConnConfig) -> bool {
+    let total = batch.messages.len();
+    if batch.epoch != epoch {
+        // Flushed for an earlier connection: never sent on this one.
+        metrics::counter!(
+            "knot_change_event_hook_events_dropped_total",
+            "reason" => "disconnected"
+        )
+        .increment(total as u64);
+        return true;
+    }
+    for (i, msg) in batch.messages.into_iter().enumerate() {
+        let text = serde_json::to_string(&msg).expect("event serializes");
+        if !send(socket, Message::text(text), cfg).await {
+            metrics::counter!(
+                "knot_change_event_hook_events_dropped_total",
+                "reason" => "send_failed"
+            )
+            .increment((total - i) as u64);
+            return false;
+        }
+        metrics::counter!("knot_change_event_hook_events_sent_total").increment(1);
+    }
+    true
+}
+
+/// On shutdown: send what the coalescer still flushes (it ends after its
+/// last window, which closes `batches`), then say goodbye. `HookTasks`
+/// bounds how long this may take.
+async fn drain_then_goodbye(
+    mut socket: Socket,
+    epoch: u64,
+    cfg: &ConnConfig,
+    batches: &mut mpsc::Receiver<Batch>,
+) -> End {
+    while let Some(batch) = batches.recv().await {
+        if !send_batch(&mut socket, batch, epoch, cfg).await {
+            return End::Shutdown;
+        }
+    }
+    goodbye(socket).await
+}
+
 async fn session(
     mut socket: Socket,
     epoch: u64,
@@ -198,32 +243,14 @@ async fn session(
     let mut unanswered = 0u32;
     loop {
         tokio::select! {
-            _ = shutdown.cancelled() => return goodbye(socket).await,
+            _ = shutdown.cancelled() => {
+                return drain_then_goodbye(socket, epoch, cfg, batches).await;
+            }
             batch = batches.recv() => {
-                // The coalescer ends on shutdown too, so this races the arm
-                // above: say goodbye either way.
+                // The coalescer has ended: only on shutdown.
                 let Some(batch) = batch else { return goodbye(socket).await };
-                let total = batch.messages.len();
-                if batch.epoch != epoch {
-                    // Flushed for an earlier connection: never sent on this one.
-                    metrics::counter!(
-                        "knot_change_event_hook_events_dropped_total",
-                        "reason" => "disconnected"
-                    )
-                    .increment(total as u64);
-                    continue;
-                }
-                for (i, msg) in batch.messages.into_iter().enumerate() {
-                    let text = serde_json::to_string(&msg).expect("event serializes");
-                    if !send(&mut socket, Message::text(text), cfg).await {
-                        metrics::counter!(
-                            "knot_change_event_hook_events_dropped_total",
-                            "reason" => "send_failed"
-                        )
-                        .increment((total - i) as u64);
-                        return End::Dropped;
-                    }
-                    metrics::counter!("knot_change_event_hook_events_sent_total").increment(1);
+                if !send_batch(&mut socket, batch, epoch, cfg).await {
+                    return End::Dropped;
                 }
             }
             _ = ping.tick() => {
@@ -238,7 +265,13 @@ async fn session(
             }
             frame = socket.next() => match frame {
                 Some(Ok(Message::Pong(_))) => unanswered = 0,
-                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return End::Dropped,
+                Some(Ok(Message::Close(_))) => {
+                    // tungstenite queued the reply on read; flushing sends it
+                    // (`close` would refuse: the peer closed first).
+                    let _ = timeout(Duration::from_secs(1), socket.flush()).await;
+                    return End::Dropped;
+                }
+                Some(Err(_)) | None => return End::Dropped,
                 Some(Ok(other)) => {
                     tracing::debug!(?other, "change event hook: ignoring frame from receiver");
                 }
@@ -348,6 +381,8 @@ mod tests {
         assert_eq!(got["doc_id"], new.to_string(), "{got}");
 
         shutdown.cancel();
+        // The coalescer ends after its last flush, closing the channel.
+        drop(tx);
         task.await.unwrap();
     }
 }

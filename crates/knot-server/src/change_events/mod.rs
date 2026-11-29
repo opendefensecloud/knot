@@ -16,6 +16,10 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+/// How long [`HookTasks::shutdown`] may take in production: well inside the
+/// pod's termination grace, after the room drain has used its share.
+pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
+
 /// What happened to a page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -141,12 +145,11 @@ impl Hook {
         self
     }
 
-    /// Start the hook's tasks. They end when `shutdown` is cancelled.
-    pub fn spawn(
-        self,
-        docs: Arc<dyn knot_storage::DocStore>,
-        shutdown: CancellationToken,
-    ) -> ChangeEvents {
+    /// Start the hook's tasks. They run until [`HookTasks::shutdown`], not
+    /// until the process's shutdown token: changes persisted while the
+    /// server drains are reported too.
+    pub fn spawn(self, docs: Arc<dyn knot_storage::DocStore>) -> (ChangeEvents, HookTasks) {
+        let shutdown = CancellationToken::new();
         let instance_id = Uuid::new_v4();
         let (lifecycle_tx, lifecycle_rx) = mpsc::channel(self.queue_capacity);
         let (content_tx, content_rx) = mpsc::channel(self.queue_capacity);
@@ -172,7 +175,7 @@ impl Hook {
             send_timeout: self.send_timeout,
             tls: conn::tls_config(),
         };
-        tokio::spawn(coalesce::run(
+        let coalescer = tokio::spawn(coalesce::run(
             lifecycle_rx,
             content_rx,
             batch_tx,
@@ -181,11 +184,44 @@ impl Hook {
             self.window,
             shutdown.clone(),
         ));
-        tokio::spawn(conn::run(cfg, batch_rx, connected, shutdown));
-        ChangeEvents {
-            lifecycle_tx,
-            content_tx,
-            instance_id,
+        let connection = tokio::spawn(conn::run(cfg, batch_rx, connected, shutdown.clone()));
+        (
+            ChangeEvents {
+                lifecycle_tx,
+                content_tx,
+                instance_id,
+            },
+            HookTasks {
+                shutdown,
+                tasks: vec![coalescer, connection],
+            },
+        )
+    }
+}
+
+/// The hook's running tasks; stop them with [`HookTasks::shutdown`].
+#[derive(Debug)]
+pub struct HookTasks {
+    shutdown: CancellationToken,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl HookTasks {
+    /// Report what is still pending and say goodbye: the coalescer flushes
+    /// its open window, the connection sends what is queued and closes.
+    /// Gives up after `grace`; whatever is not sent by then is lost.
+    pub async fn shutdown(self, grace: Duration) {
+        self.shutdown.cancel();
+        let aborts: Vec<_> = self.tasks.iter().map(|t| t.abort_handle()).collect();
+        let joined = futures_util::future::join_all(self.tasks);
+        if tokio::time::timeout(grace, joined).await.is_err() {
+            tracing::warn!(
+                ?grace,
+                "change event hook: shutdown took too long; giving up"
+            );
+            for task in aborts {
+                task.abort();
+            }
         }
     }
 }
