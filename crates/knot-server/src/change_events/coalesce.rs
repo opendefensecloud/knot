@@ -141,7 +141,12 @@ pub(super) async fn run(
     loop {
         let deadline = pending.deadline(window);
         tokio::select! {
-            _ = shutdown.cancelled() => return,
+            _ = shutdown.cancelled() => {
+                // The last window: report what it holds. Dropping `out` on
+                // return then tells the connection nothing more comes.
+                flush(pending.take(), &out, &connected, docs.as_ref()).await;
+                return;
+            }
             Some(c) = lifecycle_rx.recv() => {
                 pending.push(c.doc_id, c.kind, Some(c.workspace_id), Instant::now());
             }

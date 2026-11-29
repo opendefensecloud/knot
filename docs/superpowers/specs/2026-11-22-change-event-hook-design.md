@@ -18,7 +18,7 @@ Tell an external receiver, as it happens, which pages changed, so it can mirror,
 | D6 | Wire format | JSON. First frame after each connect: `{"type":"hello","instance_id":"<uuid, random per process>","version":"<crate version>"}`. Then `{"type":"page_changed","doc_id":"<uuid>","workspace_id":"<uuid>","kind":"content|created|renamed|moved|archived|restored|purged","at":"<RFC 3339 UTC>"}`. `at` is the time the window closed; every event of one window carries the same `at`. No titles, no content. |
 | D7 | Authentication | If a token is set, the handshake carries `Authorization: Bearer <token>`. `wss://` uses rustls with webpki roots. |
 | D8 | Reconnect / keepalive | Exponential backoff 0.5 s → 30 s, each delay drawn from `[cur/2, cur]` (jitter that never collapses to zero), reset after a successful handshake. Handshake timeout 10 s; a send that does not complete in 10 s = dead connection. Ping every 30 s; 2 consecutive pings without a pong = dead connection. Events go through a bounded queue (4096); dropped when full or when no connection is up. **At most once**: nothing is buffered across a reconnect, nothing is retried. Metrics: `knot_change_event_hook_connected` (gauge 0/1), `knot_change_event_hook_events_sent_total`, `knot_change_event_hook_events_dropped_total{reason="queue_full"|"disconnected"|"send_failed"}`, `knot_change_event_hook_connects_total{result="ok"|"error"}`. |
-| D9 | Incoming frames | Only Pong and Close are acted on; everything else is ignored (logged at debug). |
+| D9 | Incoming frames | Only Pong and Close are acted on; everything else is ignored (logged at debug). A Close is answered with a Close, then the hook reconnects. |
 | D10 | Bad config | A non-empty URL that does not parse or is not `ws`/`wss` fails `Config::load` (`ConfigError::Invalid`, exit 2). A valid but unreachable URL logs a warning and retries. |
 | D11 | Restricted pages | Included. Events cover every page of every workspace, whatever its restriction. The receiver learns only UUIDs; details need an API key with access. |
 | D12 | Bulk operations | One event per affected page (archive/restore/purge subtree, duplicate with subpages, workspace import). A burst may overflow the queue; that is within the at-most-once contract. |
@@ -38,7 +38,9 @@ Room actor (knot-crdt) on_applied (local persist only)      │
                                                             │ batch, dropped if not connected
                                                             ▼
                          change_events connection task (connect, hello, send, ping/pong,
-                         backoff + reconnect, shutdown on CancellationToken)
+                         backoff + reconnect; stopped by HookTasks::shutdown
+                         after the room drain: flushes the open window, sends what
+                         is queued, closes, within 3 s)
                                                             │ WebSocket
                                                             ▼
                                                         receiver
