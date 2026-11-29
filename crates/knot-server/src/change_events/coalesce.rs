@@ -1,5 +1,6 @@
 //! Coalesces changes per `(doc_id, kind)` over a leading-edge window: the
-//! window opens at the first pending change and closes `window` later.
+//! window opens at the first pending change and closes `window` later. Each
+//! (doc, kind) is sent once, in the order of its last change.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -14,19 +15,24 @@ use uuid::Uuid;
 
 use super::{Batch, ChangeKind, Lifecycle, WireMessage};
 
-/// The changes of the open window, in arrival order, one per (doc, kind).
+/// The changes of the open window, one per (doc, kind), in the order of
+/// each one's last change: a kind that repeats moves to the end, so a page's
+/// last event tells its final state (archived, restored, archived again
+/// ends on `archived`).
 pub(super) struct Pending {
     opened_at: Option<Instant>,
-    order: Vec<(Uuid, ChangeKind)>,
-    workspace: HashMap<(Uuid, ChangeKind), Option<Uuid>>,
+    /// Numbers the changes of the window, in arrival order.
+    next_seq: u64,
+    /// Per (doc, kind): the seq of its last change and its workspace.
+    entries: HashMap<(Uuid, ChangeKind), (u64, Option<Uuid>)>,
 }
 
 impl Pending {
     pub(super) fn new() -> Self {
         Self {
             opened_at: None,
-            order: Vec::new(),
-            workspace: HashMap::new(),
+            next_seq: 0,
+            entries: HashMap::new(),
         }
     }
 
@@ -38,16 +44,15 @@ impl Pending {
         now: Instant,
     ) {
         self.opened_at.get_or_insert(now);
-        match self.workspace.get_mut(&(doc_id, kind)) {
-            Some(known) => {
-                if known.is_none() {
-                    *known = workspace_id;
-                }
-            }
-            None => {
-                self.order.push((doc_id, kind));
-                self.workspace.insert((doc_id, kind), workspace_id);
-            }
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        let entry = self
+            .entries
+            .entry((doc_id, kind))
+            .or_insert((seq, workspace_id));
+        entry.0 = seq;
+        if entry.1.is_none() {
+            entry.1 = workspace_id;
         }
     }
 
@@ -57,15 +62,17 @@ impl Pending {
 
     #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
-        self.order.is_empty()
+        self.entries.is_empty()
     }
 
     pub(super) fn take(&mut self) -> Vec<(Uuid, ChangeKind, Option<Uuid>)> {
         self.opened_at = None;
-        let workspace = std::mem::take(&mut self.workspace);
-        std::mem::take(&mut self.order)
+        self.next_seq = 0;
+        let mut changes: Vec<_> = std::mem::take(&mut self.entries).into_iter().collect();
+        changes.sort_unstable_by_key(|(_, (seq, _))| *seq);
+        changes
             .into_iter()
-            .map(|key| (key.0, key.1, workspace.get(&key).copied().flatten()))
+            .map(|((doc_id, kind), (_, workspace_id))| (doc_id, kind, workspace_id))
             .collect()
     }
 }
@@ -205,7 +212,7 @@ mod tests {
     }
 
     #[test]
-    fn dedupes_per_doc_and_kind_and_keeps_order() {
+    fn dedupes_per_doc_and_kind_in_order_of_the_last_change() {
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
         let now = Instant::now();
         let mut p = Pending::new();
@@ -217,12 +224,26 @@ mod tests {
         assert_eq!(
             kinds,
             vec![
-                (a, ChangeKind::Content),
                 (b, ChangeKind::Created),
+                (a, ChangeKind::Content),
                 (a, ChangeKind::Renamed)
             ]
         );
         assert!(p.is_empty());
+    }
+
+    /// The last event of a page tells its final state: archived, restored
+    /// and archived again in one window ends on `archived`.
+    #[test]
+    fn a_repeated_kind_moves_to_the_end() {
+        let (doc, ws) = (Uuid::new_v4(), Uuid::new_v4());
+        let now = Instant::now();
+        let mut p = Pending::new();
+        p.push(doc, ChangeKind::Archived, Some(ws), now);
+        p.push(doc, ChangeKind::Restored, Some(ws), now);
+        p.push(doc, ChangeKind::Archived, Some(ws), now);
+        let kinds: Vec<_> = p.take().into_iter().map(|(_, k, _)| k).collect();
+        assert_eq!(kinds, vec![ChangeKind::Restored, ChangeKind::Archived]);
     }
 
     #[test]
