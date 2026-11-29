@@ -7,8 +7,10 @@ use tracing_subscriber::EnvFilter;
 ///
 /// The `tungstenite` and `tokio_tungstenite` targets are capped at `debug`:
 /// tungstenite logs the raw handshake request (including the change event
-/// hook's bearer token) at `trace`. The cap never raises verbosity, and an
-/// explicit directive for either target is honoured as written.
+/// hook's bearer token) at `trace`. The cap never raises verbosity. A
+/// directive for either crate as a whole replaces its cap; a directive for
+/// one of its modules is honoured for that module, and the cap still holds
+/// for the crate's other modules.
 pub fn env_filter(level: &str) -> EnvFilter {
     let spec = std::env::var("RUST_LOG")
         .ok()
@@ -28,16 +30,17 @@ fn capped_spec(spec: &str) -> String {
     if !default_trace {
         return spec.to_string();
     }
-    // Cap each target on its own: an explicit directive for one of them
-    // (honoured as written) must not leave the other at trace.
+    // Cap each crate on its own: an explicit directive for one of them
+    // (honoured as written) must not leave the other at trace. Only a
+    // directive for the whole crate replaces the cap. EnvFilter applies the
+    // most specific target, so a module directive still wins for its module.
     let mut out = spec.to_string();
-    for c in CAPPED {
-        let explicit = directives.iter().any(|d| {
-            let target = d.split(['=', '[']).next().unwrap_or("");
-            target == c || target.starts_with(&format!("{c}::"))
-        });
+    for capped_crate in CAPPED {
+        let explicit = directives
+            .iter()
+            .any(|directive| directive.split(['=', '[']).next().unwrap_or("") == capped_crate);
         if !explicit {
-            out.push_str(&format!(",{c}=debug"));
+            out.push_str(&format!(",{capped_crate}=debug"));
         }
     }
     out
@@ -120,6 +123,24 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("KNOT_TRACE"), "{out}");
+    }
+
+    /// A directive for one module of a capped crate does not lift the cap
+    /// from the crate's other modules (the handshake logger among them).
+    #[test]
+    fn submodule_directive_keeps_the_crate_cap() {
+        let out = run("trace,tungstenite::protocol=info");
+        assert!(!out.contains("TW_TRACE"), "{out}");
+        assert!(out.contains("TW_DEBUG"), "{out}");
+        let out = run("trace,tokio_tungstenite::compat=info");
+        assert!(!out.contains("TT_TRACE"), "{out}");
+    }
+
+    /// The more specific directive still wins for its own module.
+    #[test]
+    fn submodule_directive_is_honoured_for_its_module() {
+        let out = run("trace,tungstenite::handshake=trace");
+        assert!(out.contains("TW_TRACE"), "{out}");
     }
 
     #[test]
