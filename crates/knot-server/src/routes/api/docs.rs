@@ -391,6 +391,9 @@ async fn create(State(state): State<AppState>, req: Request) -> Response {
         .await
     {
         Ok(d) => {
+            // Reported as soon as it is stored: a step below can still fail,
+            // and the page stays all the same.
+            state.emit_change(ctx.workspace_id, d.id, ChangeKind::Created);
             if let Err(response) = crate::restricted::ensure_creator_can_edit(
                 &state,
                 ctx.workspace_id,
@@ -401,7 +404,6 @@ async fn create(State(state): State<AppState>, req: Request) -> Response {
             {
                 return response;
             }
-            state.emit_change(ctx.workspace_id, d.id, ChangeKind::Created);
             doc_answer(&state, &ctx, StatusCode::CREATED, &d).await
         }
         // The key collided with one written outside placement, such as by
@@ -801,10 +803,7 @@ async fn duplicate(
         None,
     );
     match answer.await {
-        Ok(Ok(top)) => {
-            emit_copy_created(&state, ctx.workspace_id, top.id).await;
-            doc_answer(&state, &ctx, StatusCode::CREATED, &top).await
-        }
+        Ok(Ok(top)) => doc_answer(&state, &ctx, StatusCode::CREATED, &top).await,
         Ok(Err(e)) => duplicate_error(e),
         Err(_) => {
             tracing::error!("duplicate task ended without an answer");
@@ -1441,6 +1440,9 @@ async fn create_from_template_inline(
             return internal();
         }
     };
+    // Reported as soon as it is stored: the steps below can still fail (a
+    // template that doesn't apply), and the page stays all the same.
+    state.emit_change(ctx.workspace_id, new_doc.id, ChangeKind::Created);
     if let Err(response) = crate::restricted::ensure_creator_can_edit(
         &state,
         ctx.workspace_id,
@@ -1492,30 +1494,12 @@ async fn create_from_template_inline(
         return internal();
     }
     match rx.await {
-        Ok(Ok(_)) => {
-            state.emit_change(ctx.workspace_id, new_doc.id, ChangeKind::Created);
-            doc_answer(&state, &ctx, StatusCode::CREATED, &new_doc).await
-        }
+        Ok(Ok(_)) => doc_answer(&state, &ctx, StatusCode::CREATED, &new_doc).await,
         Ok(Err(e)) => {
             tracing::warn!(error=?e, "from_template apply");
             json_err(StatusCode::UNPROCESSABLE_ENTITY, "markdown.apply", "")
         }
         Err(_) => internal(),
-    }
-}
-
-/// Reports every page of a fresh duplicate (the copy's top and its subpages)
-/// as created.
-pub(crate) async fn emit_copy_created(state: &AppState, workspace_id: Uuid, top: Uuid) {
-    let Some(docs) = state.docs.as_ref() else {
-        return;
-    };
-    match docs.subtree_ids(top).await {
-        Ok(ids) => state.emit_changes(workspace_id, &ids, ChangeKind::Created),
-        Err(e) => {
-            tracing::warn!(error = ?e, "change event: duplicate subtree");
-            state.emit_change(workspace_id, top, ChangeKind::Created);
-        }
     }
 }
 

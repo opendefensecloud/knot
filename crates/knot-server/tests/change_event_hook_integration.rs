@@ -675,6 +675,62 @@ async fn lifecycle_changes_report_their_kind() {
     expect_kinds(&mut ws, "purged", &[parent]).await;
 }
 
+/// A duplicate's copy is reported as created by the duplicate itself, once
+/// it is stored: the route's handler may be gone by then (request timeout,
+/// client closed the tab), and the copy is stored all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_duplicate_reports_its_copy_without_the_handler() {
+    let db = knot_test_support::fresh_db().await;
+    let workspace_id = seed(&db.pool).await;
+    let (listener, url) = receiver().await;
+    let pod = pod(&db, Some(test_hook(&url))).await;
+    let mut ws = accept(&listener).await;
+    expect_hello(&mut ws).await;
+
+    let parent = create_doc(&pod, "parent", None).await;
+    let child = create_doc(&pod, "child", Some(parent)).await;
+    expect_kinds(&mut ws, "created", &[parent, child]).await;
+
+    let user_id = pod
+        .state
+        .users
+        .as_ref()
+        .unwrap()
+        .find_by_email(EMAIL)
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    let ctx = knot_server::auth::AuthContext {
+        user_id,
+        workspace_id,
+        role: WorkspaceRole::Owner,
+        root_doc_id: None,
+    };
+    // No route: only the duplicate runs, as on its own task once the
+    // handler that started it is dropped.
+    let copied = knot_server::duplicate::run(
+        pod.state.clone(),
+        ctx,
+        WorkspaceRole::Owner,
+        parent,
+        true,
+        None,
+    )
+    .await
+    .expect("copied");
+    let copies = pod
+        .state
+        .docs
+        .as_ref()
+        .unwrap()
+        .subtree_ids(copied.top.id)
+        .await
+        .unwrap();
+    assert_eq!(copies.len(), 2, "copy of parent and child");
+    expect_kinds(&mut ws, "created", &copies).await;
+}
+
 /// Review Focus 5: a page purged inside the window of a content edit yields
 /// `purged`, and no `content` event with a missing workspace.
 #[tokio::test(flavor = "multi_thread")]

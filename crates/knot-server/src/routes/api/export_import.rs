@@ -714,6 +714,9 @@ async fn import(
         };
         match created {
             Ok(created) => {
+                // Reported as soon as it is stored: a later step of the
+                // import can still fail, and the page stays all the same.
+                state.emit_change(ctx.workspace_id, created.id, ChangeKind::Created);
                 doc_remap.insert(d.id.clone(), created.id);
                 if is_import_root {
                     imported_root_ids.push(created.id);
@@ -890,9 +893,6 @@ async fn import(
              or unreadable"
         );
     }
-
-    let imported_ids: Vec<Uuid> = doc_remap.values().copied().collect();
-    state.emit_changes(ctx.workspace_id, &imported_ids, ChangeKind::Created);
 
     Response::builder()
         .status(StatusCode::OK)
