@@ -8,6 +8,16 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 
 ## [Unreleased]
 
+### Fixed
+- Tests clean up after themselves on the dev Postgres. Every test made its
+  own `t_*` database and none was ever dropped; 12k of them kept the idle
+  container at ~45 % CPU (the autovacuum launcher visits each one in turn)
+  and took 115 GB of disk. Creating a test database now drops the ones
+  older than an hour first, and all with the old name (`t_<uuid>`) that
+  no one is connected to. The first test run after pulling clears the
+  backlog once, which can take a few minutes; `make db.cleanup` does the
+  same up front. (#119)
+
 ## [0.12.1] - 2026-12-10
 
 A fix release: single sign-on keeps working when the identity provider
