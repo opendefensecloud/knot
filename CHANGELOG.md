@@ -74,7 +74,7 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
   older than an hour first, and all with the old name (`t_<uuid>`) that
   no one is connected to. The first test run after pulling clears the
   backlog once, which can take a few minutes; `make db.cleanup` does the
-  same up front.
+  same up front. (#119)
 
 ### Operators — read before upgrading
 - Rolling back past this release keeps every callout box's text, but a box
