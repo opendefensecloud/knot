@@ -64,6 +64,10 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 - cookie 0.18.3 fixes RUSTSEC-2026-0594 (private cookie nonces can repeat
   in processes that fork). knot was not affected: it never forks.
   (#115)
+- RUSTSEC-2026-0620 (curve25519-dalek, wrong results from the AVX-512
+  backend) is acknowledged in `deny.toml`: that backend is only built by a
+  nightly compiler and knot builds with stable Rust, so knot is not
+  affected; the fixed 5.1.0 is out of reach of ed25519-dalek 2.x. (#TBD)
 - The sidebar's row menu stays inside the window. Opened on a page near
   the bottom of the sidebar, it ran past the bottom edge and its lower
   items were out of reach; now it moves up until it fits. (#117)
