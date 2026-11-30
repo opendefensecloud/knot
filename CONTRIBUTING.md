@@ -41,9 +41,9 @@ Rust uses `cargo nextest`. Web uses Vitest (unit) + Playwright (e2e). Run `make 
 
 ### Test infrastructure
 
-**Integration tests use `knot_test_support::fresh_db()` against the dev-compose Postgres.** Each call creates a unique `t_<uuid>` database on the shared `localhost:5432` instance. **Never use `testcontainers`** — every test binary would spawn its own container; with ~10 binaries × repeated runs this leaked thousands of containers and OOM'd the host twice in the past. The dev-compose stack must be running before `cargo test`.
+**Integration tests use `knot_test_support::fresh_db()` against the dev-compose Postgres.** Each call creates a unique `t_<unix secs>_<uuid>` database on the shared `localhost:5432` instance. **Never use `testcontainers`** — every test binary would spawn its own container; with ~10 binaries × repeated runs this leaked thousands of containers and OOM'd the host twice in the past. The dev-compose stack must be running before `cargo test`.
 
-Leftover `t_*` test databases are reaped by:
+Each call also drops the `t_*` databases older than an hour, so leftovers of earlier or killed runs do not pile up (12k of them kept the idle dev Postgres at ~45 % CPU through autovacuum). To drop all of them at once by hand:
 
 ```bash
 make db.cleanup
