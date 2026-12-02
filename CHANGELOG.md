@@ -69,7 +69,7 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
   RUSTSEC-2026-0387 (crypto-bigint: secret-dependent branches). knot was
   not affected by either: that backend is only built by a nightly
   compiler, and knot only verifies ID-token signatures, on public values.
-  (#PR)
+  (#120)
 - The sidebar's row menu stays inside the window. Opened on a page near
   the bottom of the sidebar, it ran past the bottom edge and its lower
   items were out of reach; now it moves up until it fits. (#117)
