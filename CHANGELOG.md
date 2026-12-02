@@ -64,6 +64,12 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 - cookie 0.18.3 fixes RUSTSEC-2026-0594 (private cookie nonces can repeat
   in processes that fork). knot was not affected: it never forks.
   (#115)
+- openidconnect 4.1.0 fixes RUSTSEC-2026-0620 (curve25519-dalek: the
+  AVX-512 backend can compute a wrong scalar multiplication) and
+  RUSTSEC-2026-0387 (crypto-bigint: secret-dependent branches). knot was
+  not affected by either: that backend is only built by a nightly
+  compiler, and knot only verifies ID-token signatures, on public values.
+  (#PR)
 - The sidebar's row menu stays inside the window. Opened on a page near
   the bottom of the sidebar, it ran past the bottom edge and its lower
   items were out of reach; now it moves up until it fits. (#117)
