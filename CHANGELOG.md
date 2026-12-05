@@ -8,7 +8,24 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-05
+
+An editor release: a table of contents block, page links typed with `[[`,
+and callout boxes, plus API keys that reach only one page and its
+subpages, and dependency security fixes. Two short database migrations
+run on upgrade. Read Upgrading from 0.10.0 in the chart README first, and
+tell people to reload once the rollout is done.
+
 ### Added
+- API keys can be limited to one page and its subpages, present and
+  future (Settings → API keys → **Pages**), so a script or agent working
+  on one project can't read or change anything else in the workspace,
+  even when its user can. The limit only narrows what the key's user and
+  scopes allow. A page outside the subtree answers as one that doesn't
+  exist; workspace-wide endpoints (members, templates, workspace export
+  and import, notifications) and creating, moving, duplicating or
+  restoring a page at the top level answer `403 api_key.subtree_denied`.
+  Purging the root page deletes the key. Bot keys work the same. (#108)
 - Table of contents block. Insert it from the editor toolbar (the list-tree
   button) and it lists the page's headings in a box, kept current as
   anyone edits, without writing to the page itself. **Levels** sets how deep
@@ -86,26 +103,30 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 - The sidebar's row menu stays inside the window. Opened on a page near
   the bottom of the sidebar, it ran past the bottom edge and its lower
   items were out of reach; now it moves up until it fits. (#117)
-
-### Operators — read before upgrading
-- Rolling back past this release keeps every callout box's text, but a box
-  that someone edits from an older version becomes a plain quote (it loses
-  its kind and title).
-- **Tell people to reload, and do not roll back past this release once
-  pages have a table of contents.** A browser tab that does not know the new
-  block removes it from the shared page as soon as it opens that page, for
-  everyone. That is any tab left open from before the upgrade, and any
-  client after a rollback. The box can be inserted again; nothing else on
-  the page is affected.
-
-### Fixed
 - Mermaid flowcharts (and other diagrams with HTML labels, such as class
   and state diagrams) showed empty boxes in the editor preview: box and
   arrow labels were drawn as HTML inside `<foreignObject>`, which the SVG
   sanitizer removes. Diagrams now draw their labels as SVG text, even when
   their own `init` directive or frontmatter asks for HTML labels, and a
   `<br/>` in a label still breaks the line. The export also gets SVG text
-  for swimlanes and triangle shapes now (#113).
+  for swimlanes and triangle shapes now. (#113)
+
+### Operators — read before upgrading
+- Two migrations add `api_keys.root_doc_id`, its trigger and its foreign
+  key, each under a short table lock taken in bounded attempts. See
+  Upgrading from 0.10.0 in the chart README for the locks, what to do if
+  the upgrade halts, and how to roll back: delete the keys limited to a
+  page first, or 0.10.0 treats them as keys for the whole workspace.
+  (#108)
+- Rolling back past 0.11.0 keeps every callout box's text, but a box
+  that someone edits from an older version becomes a plain quote (it loses
+  its kind and title).
+- **Tell people to reload, and do not roll back past 0.11.0 once pages
+  have a table of contents.** A browser tab that does not know the new
+  block removes it from the shared page as soon as it opens that page, for
+  everyone. That is any tab left open from before the upgrade, and any
+  client after a rollback. The box can be inserted again; nothing else on
+  the page is affected.
 
 ## [0.10.0] - 2026-11-15
 
@@ -286,7 +307,6 @@ rebuilt once; read Upgrading first.
   (#106)
 
 ### Added
-- API keys can be limited to one page and its subpages (Settings → API keys → Pages). Such a key can't call workspace-wide endpoints.
 - Metrics `knot_room_boot_fallbacks_total{reason}`,
   `knot_room_snapshots_withheld_total{reason}`,
   `knot_room_pending_reparked_total{reason}` and
@@ -2059,7 +2079,8 @@ First tagged release. Feature-complete for single-workspace teams.
 - Helm chart with migrate hook, NetworkPolicy, ServiceMonitor, PrometheusRule,
   and multi-arch (amd64 + arm64) scratch image.
 
-[Unreleased]: https://github.com/opendefensecloud/knot/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/opendefensecloud/knot/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/opendefensecloud/knot/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/opendefensecloud/knot/compare/v0.9.14...v0.10.0
 [0.9.14]: https://github.com/opendefensecloud/knot/compare/v0.9.13...v0.9.14
 [0.9.13]: https://github.com/opendefensecloud/knot/compare/v0.9.12...v0.9.13
