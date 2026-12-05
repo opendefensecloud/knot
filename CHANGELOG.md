@@ -70,6 +70,19 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
   not affected by either: that backend is only built by a nightly
   compiler, and knot only verifies ID-token signatures, on public values.
   (#120)
+- DOMPurify 3.5.1 fixes two SAFE_FOR_TEMPLATES bypasses, where a template
+  expression reassembles when sanitized output is parsed again. knot was
+  not affected: it never sets SAFE_FOR_TEMPLATES. If DOMPurify cannot parse
+  pasted Markdown at all, the paste now inserts nothing. (#122)
+- React Router 7.18.7 fixes a ReDoS in route matching, an open redirect in
+  `redirect()`, and SSR-only issues (route-manifest expansion, the
+  turbo-stream deserializer, the Origin check, meta refresh escaping). knot
+  runs React Router in the browser only and never calls `redirect()`; the
+  ReDoS could at most stall the tab of someone who opens a crafted link.
+  (#122)
+- Build tooling: minimatch 11.0.10 (quadratic wildcard compile, `escape()`
+  mismatch) and cross-spawn 7.1.2 (command and argument injection on
+  Windows). Neither ships in the web bundle. (#122)
 - The sidebar's row menu stays inside the window. Opened on a page near
   the bottom of the sidebar, it ran past the bottom edge and its lower
   items were out of reach; now it moves up until it fits. (#117)
