@@ -535,6 +535,11 @@ pub async fn run(
         DocStoreError::Conflict => DuplicateError::SortKeyConflict,
         e => internal(e),
     })?;
+    // Reported as soon as the copy is stored, here rather than in the
+    // route: the route's handler may be gone by now, and a step below can
+    // still fail, and the copy stays either way.
+    let copied_ids: Vec<Uuid> = outcome.pages.iter().map(|(doc_id, _)| *doc_id).collect();
+    state.emit_changes(ws, &copied_ids, crate::change_events::ChangeKind::Created);
     tracing::info!(
         %source_id,
         copy_id = %outcome.top.id,

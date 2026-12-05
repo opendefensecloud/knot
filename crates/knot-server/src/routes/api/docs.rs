@@ -34,6 +34,7 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::archive::{PurgeError, PurgeTrigger};
 use crate::auth::{ApiPrincipal, AuthContext, DocArchived, EffectiveDocRole, require_doc_role_mw};
+use crate::change_events::ChangeKind;
 use crate::duplicate::{BUSY_WAIT, DuplicateError, MAX_DUPLICATE_BLOB_BYTES, MAX_DUPLICATE_PAGES};
 use crate::http_error::{doc_archived, json_err};
 
@@ -390,6 +391,9 @@ async fn create(State(state): State<AppState>, req: Request) -> Response {
         .await
     {
         Ok(d) => {
+            // Reported as soon as it is stored: a step below can still fail,
+            // and the page stays all the same.
+            state.emit_change(ctx.workspace_id, d.id, ChangeKind::Created);
             if let Err(response) = crate::restricted::ensure_creator_can_edit(
                 &state,
                 ctx.workspace_id,
@@ -612,7 +616,10 @@ async fn rename(State(state): State<AppState>, Path(doc_id): Path<Uuid>, req: Re
         )
         .await
     {
-        Ok(d) => doc_answer(&state, &ctx, StatusCode::OK, &d).await,
+        Ok(d) => {
+            state.emit_change(ctx.workspace_id, d.id, ChangeKind::Renamed);
+            doc_answer(&state, &ctx, StatusCode::OK, &d).await
+        }
         Err(knot_storage::DocStoreError::NotFound) => {
             json_err(StatusCode::NOT_FOUND, "doc.not_found", "")
         }
@@ -697,6 +704,7 @@ async fn move_doc(
             // asynchronously; evict here too, so a move into or out of a
             // restricted subtree shows in this replica's next answer.
             crate::archive::evict_local_subtree(&state, doc_id).await;
+            state.emit_change(ctx.workspace_id, d.id, ChangeKind::Moved);
             doc_answer(&state, &ctx, StatusCode::OK, &d).await
         }
         Err(knot_storage::DocStoreError::RestrictionBoundary) => match api_key {
@@ -857,6 +865,9 @@ async fn move_to_subpage(
         },
         Err(e) => Err(e),
     };
+    if let Ok(moved) = &result {
+        state.emit_change(ctx.workspace_id, moved.doc.id, ChangeKind::Created);
+    }
     match result {
         Ok(moved) => match caller_doc_response(&state, &ctx, &moved.doc).await {
             Ok(doc) => (
@@ -975,6 +986,7 @@ async fn archive(
     match docs.archive(ctx.workspace_id, doc_id, ctx.user_id).await {
         Ok(archived_ids) => {
             crate::archive::evict_local(&state, &archived_ids).await;
+            state.emit_changes(ctx.workspace_id, &archived_ids, ChangeKind::Archived);
             StatusCode::NO_CONTENT.into_response()
         }
         Err(knot_storage::DocStoreError::NotFound) => {
@@ -1027,6 +1039,7 @@ async fn restore(
     match docs.restore(ctx.workspace_id, doc_id, ctx.user_id).await {
         Ok(restored_ids) => {
             crate::archive::evict_local(&state, &restored_ids).await;
+            state.emit_changes(ctx.workspace_id, &restored_ids, ChangeKind::Restored);
             StatusCode::NO_CONTENT.into_response()
         }
         Err(knot_storage::DocStoreError::NotFound) => {
@@ -1427,6 +1440,9 @@ async fn create_from_template_inline(
             return internal();
         }
     };
+    // Reported as soon as it is stored: the steps below can still fail (a
+    // template that doesn't apply), and the page stays all the same.
+    state.emit_change(ctx.workspace_id, new_doc.id, ChangeKind::Created);
     if let Err(response) = crate::restricted::ensure_creator_can_edit(
         &state,
         ctx.workspace_id,
