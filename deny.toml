@@ -14,28 +14,16 @@ yanked = "deny"
 ignore = [
     # rsa 0.9 has a timing sidechannel (Marvin Attack). rsa is a DIRECT
     # dependency of openidconnect — NOT via oauth2, which declares no rsa at
-    # all — and openidconnect 4.0.1 (the current latest) requires `rsa ^0.9.2`
-    # non-optionally. The constant-time rewrite exists only in the 0.10.0-rc
-    # line, which no caret range can reach.
+    # all — and openidconnect 4.1.0 (the current latest) requires `rsa ^0.9.2`
+    # non-optionally. rsa 0.10.0 final (the constant-time rewrite) is now
+    # published, but ^0.9.2 cannot reach it, and openidconnect has not released
+    # the move yet (open upstream PRs ramosbugs/openidconnect-rs#258 and #259).
     # Reachability: RS256 JWT signature VERIFICATION only; knot never decrypts.
     # Mitigation: the OIDC issuer is deployed inside the same trust boundary as
     # the server, bounding network-observable timing.
     # Tracked: https://github.com/RustCrypto/RSA/issues/626
-    # Drop when: rsa 0.10.0 final ships AND openidconnect widens to ^0.10.
-    { id = "RUSTSEC-2023-0071", reason = "rsa Marvin Attack; direct dep of openidconnect 4.0.1; verification-only path; no stable fix published" },
-
-    # crypto-bigint < 0.7.6 has secret-dependent branches in operations meant
-    # to be constant-time. Path: openidconnect 4.0.1 (the current latest) ->
-    # p256 0.13 / p384 0.13 -> ecdsa 0.16 / elliptic-curve 0.13 ->
-    # crypto-bigint ^0.5. The fix exists only in 0.7.6; no 0.5.x patch is
-    # published and elliptic-curve 0.13 cannot reach 0.7.
-    # Reachability: ES256/ES384 ID-token signature VERIFICATION only. knot
-    # authenticates to the provider with a client secret and holds no EC
-    # private key, so the affected arithmetic only ever sees public values
-    # (public keys, signatures, hashes); a timing leak reveals nothing secret.
-    # Drop when: openidconnect moves to elliptic-curve 0.14 (crypto-bigint
-    # >= 0.7.6).
-    { id = "RUSTSEC-2026-0387", reason = "crypto-bigint timing branches; via openidconnect 4.0.1 -> p256/p384 0.13; verification-only on public values; fix only in 0.7.6" },
+    # Drop when: openidconnect releases a version requiring rsa ^0.10.
+    { id = "RUSTSEC-2023-0071", reason = "rsa Marvin Attack; direct dep of openidconnect 4.1.0 (rsa ^0.9.2); verification-only path; fixed rsa 0.10 not yet adopted upstream" },
 
     # quick-xml < 0.41 parses S3 API responses (two DoS advisories: quadratic
     # duplicate-attribute scanning and unbounded namespace allocation).
@@ -57,7 +45,7 @@ ignore = [
     # release). knot uses it directly in knot-auth, knot-history,
     # knot-markdown, knot-server and knot-storage (plus sqlx-core/sqlx-postgres
     # 0.9.0 through knot's own sqlx "chrono" feature), and oauth2 5.0.0 and
-    # openidconnect 4.0.1 require it non-optionally, so moving knot's own code
+    # openidconnect 4.1.0 require it non-optionally, so moving knot's own code
     # to jiff or time would not remove it from the tree.
     # Unmaintained-only: no known vulnerability.
     # Tracked: https://github.com/chronotope/chrono/issues/1768

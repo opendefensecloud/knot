@@ -25,7 +25,8 @@ overrides:
   lodash-es@<4.18.1: "^4.18.1"
   # knot's HTML/SVG sanitiser (src/lib/sanitize.ts). Keep it floored at the
   # patched release regardless of what mermaid or excalidraw ask for.
-  dompurify@<3.4.17: "^3.4.17"
+  # 3.5.0 fixes the SAFE_FOR_TEMPLATES reparse bypasses (GHSA for 3.4.18/3.5.0).
+  dompurify@<3.5.0: "^3.5.0"
   # mermaid 11 asks for katex ^0.16; GHSA for the trust-bypass via prototype
   # pollution needs >=0.18.2. 0.18.11 is deprecated upstream (accidental
   # breaking change), hence the ceiling. mermaid 12 moves to ^0.18 — drop this
@@ -35,7 +36,9 @@ overrides:
   # (globParts amplification at optimizationLevel >= 2) is only fixed in 11.0.1.
   # The 3.x line used by eslint-plugin-import predates optimizationLevel, so it
   # does not carry the vulnerable code, and 11 drops the default export it needs.
-  minimatch@10: "^11.0.1"
+  # The floor moved to 11.0.8 for the quadratic wildcard compile (fixed in
+  # 11.0.7) and the minimatch.escape() mismatch (fixed in 11.0.8).
+  minimatch@10: "^11.0.8"
 
 # pnpm >= 10 blocks dependency lifecycle scripts unless they are approved here.
 # esbuild is the only package in this tree whose install script is required.
