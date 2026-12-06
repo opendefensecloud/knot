@@ -8,6 +8,14 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-05
+
+An editor release: a table of contents block, page links typed with `[[`,
+and callout boxes, plus API keys that reach only one page and its
+subpages, and dependency security fixes. Two short database migrations
+run on upgrade. Read Upgrading from 0.10.0 in the chart README first, and
+tell people to reload once the rollout is done.
+
 ### Added
 - Change event hook: set `KNOT_CHANGE_EVENT_HOOK_URL` to a `ws://` or
   `wss://` receiver and every pod keeps a WebSocket connection to it,
@@ -15,13 +23,116 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
   moved, archived, restored, purged) about once a second, and reconnecting
   when the connection drops. Delivery is at most once; read
   docs/change-event-hook.md before building a receiver. (#TBD)
+- API keys can be limited to one page and its subpages, present and
+  future (Settings → API keys → **Pages**), so a script or agent working
+  on one project can't read or change anything else in the workspace,
+  even when its user can. The limit only narrows what the key's user and
+  scopes allow. A page outside the subtree answers as one that doesn't
+  exist; workspace-wide endpoints (members, templates, workspace export
+  and import, notifications) and creating, moving, duplicating or
+  restoring a page at the top level answer `403 api_key.subtree_denied`.
+  Purging the root page deletes the key. Bot keys work the same. (#108)
+- Table of contents block. Insert it from the editor toolbar (the list-tree
+  button) and it lists the page's headings in a box, kept current as
+  anyone edits, without writing to the page itself. **Levels** sets how deep
+  it goes (1–6, 3 by default), per box. A click jumps to the heading, just
+  below the sticky bar, and puts its anchor in the URL; opening a page with
+  such a link scrolls there. After the jump the caret sits at the start of
+  the heading (on a read-only page the heading takes the focus), and screen
+  readers announce the box as the page's "Contents" navigation. The box
+  works anywhere a block does, including a table cell, and looks the same
+  in every skin. (#111)
+- Headings have anchor ids built the way GitHub builds them, behind an
+  `h-` prefix that keeps them clear of the app's own ids (`#h-tasks`,
+  `#h-tasks-1` for a second "Tasks", `#h-cafe` for "Café"), in the editor
+  and on public pages alike. Opening a page with a link written without the
+  prefix, as GitLab writes them (`#tasks`), still lands on the heading.
+  (#111)
+- Markdown: a table of contents is GitLab's own `[[_TOC_]]`, with
+  `<!-- knot:toc maxLevel=N -->` on the line before it when its depth is not
+  3, so an exported page shows a real table of contents in GitLab. Import
+  and Markdown paste read both forms back. Public share pages show the box
+  with working links; DOCX and ODT exports list the headings under
+  "Contents" with Word's and LibreOffice's own table of contents styles.
+  (#111)
 - Page links by typing `[[` in the editor. A picker lists the pages you can
   open, filtered by title as you type, each with its place in the tree
   (Team › Urlaub). Enter or a click inserts a link to the page. The last
   row, `Create subpage "…"`, adds the typed title as a subpage of the
   current page and links it, and you stay where you were writing. Editors
   of the page see that row; readers do not. Inside code `[[` stays text, and
-  a typed `]]` closes the picker. (#TBD)
+  a typed `]]` closes the picker. (#110)
+- Callout boxes: note, tip, important, warning and caution, the five alerts
+  of GitHub and GitLab. Pick one from the Quote button's menu (in a quote it
+  turns the quote into a box; in a box it changes the kind), type
+  `> [!warning] ` at the start of a line, or paste Markdown with an alert.
+  A box shows its kind's icon and colour in a header band, with an optional
+  title of its own and a select to change the kind, and holds anything a
+  quote can. It reads well in all 13 skins. Markdown export writes GitHub's
+  `> [!WARNING]`, or GitLab's `> [!warning] Title` for a box with a title;
+  import reads both, in any case. Public share pages show the box; DOCX and
+  ODT exports show a bordered box with its title in the kind's colour.
+  (#112)
+
+### Changed
+- The editor toolbar's Mermaid and Excalidraw buttons are one **Insert
+  diagram** menu now, so the toolbar keeps to one row with the new table of
+  contents button. In a list item, Indent and Outdent take the places of
+  the diagram menu and the table of contents button. (#111)
+
+### Fixed
+- url 2.5.9 fixes RUSTSEC-2026-0592 (a stack overflow in `Url::origin()`
+  on deeply nested `blob:` URLs). knot was not affected: it never calls
+  `Url::origin()`. (#111)
+- cookie 0.18.3 fixes RUSTSEC-2026-0594 (private cookie nonces can repeat
+  in processes that fork). knot was not affected: it never forks.
+  (#115)
+- openidconnect 4.1.0 fixes RUSTSEC-2026-0620 (curve25519-dalek: the
+  AVX-512 backend can compute a wrong scalar multiplication) and
+  RUSTSEC-2026-0387 (crypto-bigint: secret-dependent branches). knot was
+  not affected by either: that backend is only built by a nightly
+  compiler, and knot only verifies ID-token signatures, on public values.
+  (#120)
+- DOMPurify 3.5.1 fixes two SAFE_FOR_TEMPLATES bypasses, where a template
+  expression reassembles when sanitized output is parsed again. knot was
+  not affected: it never sets SAFE_FOR_TEMPLATES. If DOMPurify cannot parse
+  pasted Markdown at all, the paste now inserts nothing. (#122)
+- React Router 7.18.7 fixes a ReDoS in route matching, an open redirect in
+  `redirect()`, and SSR-only issues (route-manifest expansion, the
+  turbo-stream deserializer, the Origin check, meta refresh escaping). knot
+  runs React Router in the browser only and never calls `redirect()`; the
+  ReDoS could at most stall the tab of someone who opens a crafted link.
+  (#122)
+- Build tooling: minimatch 11.0.10 (quadratic wildcard compile, `escape()`
+  mismatch) and cross-spawn 7.1.2 (command and argument injection on
+  Windows). Neither ships in the web bundle. (#122)
+- The sidebar's row menu stays inside the window. Opened on a page near
+  the bottom of the sidebar, it ran past the bottom edge and its lower
+  items were out of reach; now it moves up until it fits. (#117)
+- Mermaid flowcharts (and other diagrams with HTML labels, such as class
+  and state diagrams) showed empty boxes in the editor preview: box and
+  arrow labels were drawn as HTML inside `<foreignObject>`, which the SVG
+  sanitizer removes. Diagrams now draw their labels as SVG text, even when
+  their own `init` directive or frontmatter asks for HTML labels, and a
+  `<br/>` in a label still breaks the line. The export also gets SVG text
+  for swimlanes and triangle shapes now. (#113)
+
+### Operators — read before upgrading
+- Two migrations add `api_keys.root_doc_id`, its trigger and its foreign
+  key, each under a short table lock taken in bounded attempts. See
+  Upgrading from 0.10.0 in the chart README for the locks, what to do if
+  the upgrade halts, and how to roll back: delete the keys limited to a
+  page first, or 0.10.0 treats them as keys for the whole workspace.
+  (#108)
+- Rolling back past 0.11.0 keeps every callout box's text, but a box
+  that someone edits from an older version becomes a plain quote (it loses
+  its kind and title).
+- **Tell people to reload, and do not roll back past 0.11.0 once pages
+  have a table of contents.** A browser tab that does not know the new
+  block removes it from the shared page as soon as it opens that page, for
+  everyone. That is any tab left open from before the upgrade, and any
+  client after a rollback. The box can be inserted again; nothing else on
+  the page is affected.
 
 ## [0.10.0] - 2026-11-15
 
@@ -202,7 +313,6 @@ rebuilt once; read Upgrading first.
   (#106)
 
 ### Added
-- API keys can be limited to one page and its subpages (Settings → API keys → Pages). Such a key can't call workspace-wide endpoints.
 - Metrics `knot_room_boot_fallbacks_total{reason}`,
   `knot_room_snapshots_withheld_total{reason}`,
   `knot_room_pending_reparked_total{reason}` and
@@ -1975,7 +2085,8 @@ First tagged release. Feature-complete for single-workspace teams.
 - Helm chart with migrate hook, NetworkPolicy, ServiceMonitor, PrometheusRule,
   and multi-arch (amd64 + arm64) scratch image.
 
-[Unreleased]: https://github.com/opendefensecloud/knot/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/opendefensecloud/knot/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/opendefensecloud/knot/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/opendefensecloud/knot/compare/v0.9.14...v0.10.0
 [0.9.14]: https://github.com/opendefensecloud/knot/compare/v0.9.13...v0.9.14
 [0.9.13]: https://github.com/opendefensecloud/knot/compare/v0.9.12...v0.9.13
