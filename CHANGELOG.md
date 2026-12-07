@@ -8,6 +8,30 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-07
+
+An integration release: knot can stream page changes to an external
+receiver over WebSocket, so a search indexer, sync job or agent learns
+which pages changed without polling. The hook is off unless you set it.
+No database migrations and no web app changes: upgrading is a plain
+rollout, and nobody needs to reload.
+
+### Added
+- Change event hook: set `KNOT_CHANGE_EVENT_HOOK_URL` to a `ws://` or
+  `wss://` receiver and every pod keeps a WebSocket connection to it,
+  sending one JSON event per changed page (content, created, renamed,
+  moved, archived, restored, purged) about once a second, and reconnecting
+  when the connection drops. Delivery is at most once; read
+  docs/change-event-hook.md before building a receiver. (#124)
+  In the chart, set `changeEventHook.url`, and optionally
+  `changeEventHook.tokenSecretName` and `tokenSecretKey` for a bearer
+  token. The receiver must accept one connection per replica, plus the
+  surge during rollouts. Four metrics show the hook's health:
+  `knot_change_event_hook_connected`,
+  `knot_change_event_hook_events_sent_total`,
+  `knot_change_event_hook_events_dropped_total` (by `reason`) and
+  `knot_change_event_hook_connects_total` (by `result`).
+
 ## [0.11.0] - 2026-12-05
 
 An editor release: a table of contents block, page links typed with `[[`,
@@ -17,12 +41,6 @@ run on upgrade. Read Upgrading from 0.10.0 in the chart README first, and
 tell people to reload once the rollout is done.
 
 ### Added
-- Change event hook: set `KNOT_CHANGE_EVENT_HOOK_URL` to a `ws://` or
-  `wss://` receiver and every pod keeps a WebSocket connection to it,
-  sending one JSON event per changed page (content, created, renamed,
-  moved, archived, restored, purged) about once a second, and reconnecting
-  when the connection drops. Delivery is at most once; read
-  docs/change-event-hook.md before building a receiver. (#124)
 - API keys can be limited to one page and its subpages, present and
   future (Settings → API keys → **Pages**), so a script or agent working
   on one project can't read or change anything else in the workspace,
@@ -2085,7 +2103,8 @@ First tagged release. Feature-complete for single-workspace teams.
 - Helm chart with migrate hook, NetworkPolicy, ServiceMonitor, PrometheusRule,
   and multi-arch (amd64 + arm64) scratch image.
 
-[Unreleased]: https://github.com/opendefensecloud/knot/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/opendefensecloud/knot/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/opendefensecloud/knot/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/opendefensecloud/knot/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/opendefensecloud/knot/compare/v0.9.14...v0.10.0
 [0.9.14]: https://github.com/opendefensecloud/knot/compare/v0.9.13...v0.9.14
