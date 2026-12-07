@@ -36,6 +36,7 @@ use zip::{ZipWriter, write::SimpleFileOptions};
 
 use crate::AppState;
 use crate::auth::AuthContext;
+use crate::change_events::ChangeKind;
 use crate::http_error::{audit_unavailable, json_err, json_err_with_details};
 
 pub fn router() -> Router<AppState> {
@@ -713,6 +714,9 @@ async fn import(
         };
         match created {
             Ok(created) => {
+                // Reported as soon as it is stored: a later step of the
+                // import can still fail, and the page stays all the same.
+                state.emit_change(ctx.workspace_id, created.id, ChangeKind::Created);
                 doc_remap.insert(d.id.clone(), created.id);
                 if is_import_root {
                     imported_root_ids.push(created.id);

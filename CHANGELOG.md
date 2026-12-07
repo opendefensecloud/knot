@@ -17,6 +17,12 @@ run on upgrade. Read Upgrading from 0.10.0 in the chart README first, and
 tell people to reload once the rollout is done.
 
 ### Added
+- Change event hook: set `KNOT_CHANGE_EVENT_HOOK_URL` to a `ws://` or
+  `wss://` receiver and every pod keeps a WebSocket connection to it,
+  sending one JSON event per changed page (content, created, renamed,
+  moved, archived, restored, purged) about once a second, and reconnecting
+  when the connection drops. Delivery is at most once; read
+  docs/change-event-hook.md before building a receiver. (#124)
 - API keys can be limited to one page and its subpages, present and
   future (Settings → API keys → **Pages**), so a script or agent working
   on one project can't read or change anything else in the workspace,

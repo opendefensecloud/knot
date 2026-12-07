@@ -31,6 +31,11 @@ pub use gc::{GcRun, run_once as gc_run_once, spawn as spawn_gc};
 pub use hydrate::{Boot, BootError, BootMode, boot};
 pub use presence::PRESENCE_MAX_BYTES;
 pub use registry::{AcquireError, DRAIN_JOIN_WAIT, Rooms, SHUTDOWN_DRAIN};
+
+/// Called with a page's id after an update applied on this replica is
+/// persisted (see [`Rooms::with_local_change_sink`]). Runs on the room
+/// actor: it must not block.
+pub type LocalChangeSink = std::sync::Arc<dyn Fn(uuid::Uuid) + Send + Sync>;
 pub use room::{
     ConnHandle, ConnId, Event, InMsg, JoinState, RevertBase, RevertRefused, Room, RoomHandle,
 };
