@@ -13,6 +13,7 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 An integration release: knot can stream page changes to an external
 receiver over WebSocket, so a search indexer, sync job or agent learns
 which pages changed without polling. The hook is off unless you set it.
+Also a serde_json security update.
 No database migrations and no web app changes: upgrading is a plain
 rollout, and nobody needs to reload.
 
@@ -31,6 +32,16 @@ rollout, and nobody needs to reload.
   `knot_change_event_hook_events_sent_total`,
   `knot_change_event_hook_events_dropped_total` (by `reason`) and
   `knot_change_event_hook_connects_total` (by `result`).
+
+### Fixed
+- serde_json 1.0.157 fixes two flaws in its `raw_value` feature
+  (RUSTSEC-2026-0649, RUSTSEC-2026-0650): a `RawValue` taken from a
+  `Map` could hold more than one JSON value, and a crafted
+  `"$serde_json::private::RawValue"` key could get past the nesting limit
+  and overflow the stack while parsing into a `Value`. knot was not
+  affected as far as we can tell: the feature is on only because axum and
+  sqlx enable it, knot never builds a `RawValue`, and it parses request
+  bodies into typed structs, not into a `Value`. (#125)
 
 ## [0.11.0] - 2026-12-05
 
