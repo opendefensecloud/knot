@@ -1991,6 +1991,7 @@ name = "knot-auth"
 version = "0.0.0"
 dependencies = [
  "argon2",
+ "axum",
  "base64",
  "chrono",
  "hmac 0.12.1",

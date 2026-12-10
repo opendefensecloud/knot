@@ -2,12 +2,16 @@
 //! flow against a single configured IdP. Handles discovery, authorize-URL
 //! generation, code exchange, and id_token verification.
 
+use std::sync::{Arc, RwLock};
+
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use openidconnect::{
-    AuthorizationCode, ClientId, ClientSecret, CsrfToken, EndpointMaybeSet, EndpointNotSet,
-    EndpointSet, IssuerUrl, Nonce, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope,
-    TokenResponse,
-    core::{CoreAuthenticationFlow, CoreClient, CoreProviderMetadata},
+    AuthorizationCode, ClaimsVerificationError, ClientId, ClientSecret, CsrfToken,
+    EndpointMaybeSet, EndpointNotSet, EndpointSet, IssuerUrl, Nonce, PkceCodeChallenge,
+    PkceCodeVerifier, RedirectUrl, Scope, SignatureVerificationError, TokenResponse,
+    core::{
+        CoreAuthenticationFlow, CoreClient, CoreIdToken, CoreIdTokenClaims, CoreProviderMetadata,
+    },
     reqwest,
 };
 use regex::Regex;
@@ -40,8 +44,13 @@ type ConfiguredCoreClient = CoreClient<
 >;
 
 pub struct OidcClient {
-    client: ConfiguredCoreClient,
+    /// Holds the IdP's signing keys as of the last discovery. Replaced by
+    /// `refresh` when the IdP signs with a key that is not among them.
+    client: RwLock<Arc<ConfiguredCoreClient>>,
     issuer: String,
+    client_id: String,
+    client_secret: String,
+    redirect_url: String,
     /// Compiled patterns for extra `aud` values to trust in the ID token beyond
     /// the client id (see `audience_is_trusted`). Each is anchored to match the
     /// whole audience. Empty for IdPs that only ever set the client id.
@@ -56,31 +65,37 @@ impl OidcClient {
         redirect_url: &str,
         extra_audiences: Vec<String>,
     ) -> Result<Self, OidcError> {
-        let http = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| OidcError::Discovery(e.to_string()))?;
-        let issuer_url =
-            IssuerUrl::new(issuer.to_string()).map_err(|e| OidcError::Config(e.to_string()))?;
-        let metadata = CoreProviderMetadata::discover_async(issuer_url, &http)
-            .await
-            .map_err(|e| OidcError::Discovery(e.to_string()))?;
-        let client = CoreClient::from_provider_metadata(
-            metadata,
-            ClientId::new(client_id.to_string()),
-            Some(ClientSecret::new(client_secret.to_string())),
-        )
-        .set_redirect_uri(
-            RedirectUrl::new(redirect_url.to_string())
-                .map_err(|e| OidcError::Config(e.to_string()))?,
-        );
+        let client = discover_client(issuer, client_id, client_secret, redirect_url).await?;
         let extra_audiences = compile_audience_patterns(&extra_audiences)
             .map_err(|e| OidcError::Config(format!("invalid oidc extra audience pattern: {e}")))?;
         Ok(Self {
-            client,
+            client: RwLock::new(Arc::new(client)),
             issuer: issuer.to_string(),
+            client_id: client_id.to_string(),
+            client_secret: client_secret.to_string(),
+            redirect_url: redirect_url.to_string(),
             extra_audiences,
         })
+    }
+
+    fn client(&self) -> Arc<ConfiguredCoreClient> {
+        self.client.read().expect("oidc client lock").clone()
+    }
+
+    /// Repeats discovery, which fetches the IdP's current signing keys. On
+    /// error the client in use stays as it is.
+    async fn refresh(&self) -> Result<Arc<ConfiguredCoreClient>, OidcError> {
+        let client = Arc::new(
+            discover_client(
+                &self.issuer,
+                &self.client_id,
+                &self.client_secret,
+                &self.redirect_url,
+            )
+            .await?,
+        );
+        *self.client.write().expect("oidc client lock") = client.clone();
+        Ok(client)
     }
 
     pub fn issuer(&self) -> &str {
@@ -90,7 +105,7 @@ impl OidcClient {
     pub fn build_authorize_url(&self) -> FlowStart {
         let (pkce_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
         let (auth_url, csrf, nonce) = self
-            .client
+            .client()
             .authorize_url(
                 CoreAuthenticationFlow::AuthorizationCode,
                 CsrfToken::new_random,
@@ -121,8 +136,8 @@ impl OidcClient {
             .build()
             .map_err(|e| OidcError::Exchange(e.to_string()))?;
 
-        let response = self
-            .client
+        let client = self.client();
+        let response = client
             .exchange_code(AuthorizationCode::new(code.to_string()))
             .map_err(|e| OidcError::Exchange(e.to_string()))?
             .set_pkce_verifier(PkceCodeVerifier::new(pkce_verifier.to_string()))
@@ -134,20 +149,19 @@ impl OidcClient {
             .id_token()
             .ok_or_else(|| OidcError::Verification("missing id_token".into()))?;
         let nonce = Nonce::new(expected_nonce.to_string());
-        // Some IdPs put extra `aud` values in the ID token alongside our client
-        // id — Zitadel, for example, adds the project id. openidconnect rejects
-        // any audience other than the client id by default ("not a trusted
-        // audience"), so explicitly trust the configured extras. The client id
-        // is still required to be present, and the crate still enforces that
-        // `azp` equals the client id whenever multiple audiences are present.
-        let trusted = self.extra_audiences.clone();
-        let id_verifier = self
-            .client
-            .id_token_verifier()
-            .set_other_audience_verifier_fn(move |aud| audience_is_trusted(&trusted, aud.as_str()));
-        let claims = id_token
-            .claims(&id_verifier, &nonce)
-            .map_err(|e| OidcError::Verification(e.to_string()))?;
+        // The IdP may have replaced its signing key since we last fetched its
+        // keys (OIDC Core §10.1.1): fetch them again and verify once more.
+        let claims = match self.verify(&client, id_token, &nonce) {
+            Err(ClaimsVerificationError::SignatureVerification(
+                SignatureVerificationError::NoMatchingKey,
+            )) => {
+                tracing::info!(issuer = %self.issuer, "unknown ID token signing key; refreshing");
+                let refreshed = self.refresh().await?;
+                self.verify(&refreshed, id_token, &nonce)
+            }
+            verified => verified,
+        }
+        .map_err(|e| OidcError::Verification(with_source(&e)))?;
 
         let email = claims
             .email()
@@ -177,6 +191,60 @@ impl OidcClient {
             display_name,
             groups,
         })
+    }
+
+    fn verify<'t>(
+        &self,
+        client: &ConfiguredCoreClient,
+        id_token: &'t CoreIdToken,
+        nonce: &Nonce,
+    ) -> Result<&'t CoreIdTokenClaims, ClaimsVerificationError> {
+        // Some IdPs put extra `aud` values in the ID token alongside our client
+        // id — Zitadel, for example, adds the project id. openidconnect rejects
+        // any audience other than the client id by default ("not a trusted
+        // audience"), so explicitly trust the configured extras. The client id
+        // is still required to be present, and the crate still enforces that
+        // `azp` equals the client id whenever multiple audiences are present.
+        let id_verifier = client
+            .id_token_verifier()
+            .set_other_audience_verifier_fn(|aud| {
+                audience_is_trusted(&self.extra_audiences, aud.as_str())
+            });
+        id_token.claims(&id_verifier, nonce)
+    }
+}
+
+async fn discover_client(
+    issuer: &str,
+    client_id: &str,
+    client_secret: &str,
+    redirect_url: &str,
+) -> Result<ConfiguredCoreClient, OidcError> {
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| OidcError::Discovery(e.to_string()))?;
+    let issuer_url =
+        IssuerUrl::new(issuer.to_string()).map_err(|e| OidcError::Config(e.to_string()))?;
+    let metadata = CoreProviderMetadata::discover_async(issuer_url, &http)
+        .await
+        .map_err(|e| OidcError::Discovery(e.to_string()))?;
+    Ok(CoreClient::from_provider_metadata(
+        metadata,
+        ClientId::new(client_id.to_string()),
+        Some(ClientSecret::new(client_secret.to_string())),
+    )
+    .set_redirect_uri(
+        RedirectUrl::new(redirect_url.to_string()).map_err(|e| OidcError::Config(e.to_string()))?,
+    ))
+}
+
+/// The error and what caused it, e.g. "Signature verification failed: No
+/// matching key found". `to_string` alone leaves out the cause.
+fn with_source(error: &dyn std::error::Error) -> String {
+    match error.source() {
+        Some(source) => format!("{error}: {source}"),
+        None => error.to_string(),
     }
 }
 
