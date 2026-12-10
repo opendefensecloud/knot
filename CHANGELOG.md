@@ -8,11 +8,18 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-10
+
+A fix release: single sign-on keeps working when the identity provider
+replaces its signing key.
+No database migrations and no web app changes: upgrading is a plain
+rollout, and nobody needs to reload.
+
 ### Fixed
 - OIDC login keeps working when the identity provider replaces its signing
   key. knot read the keys only at startup, so after a rotation every login
   failed with `auth.oidc.exchange_failed` until the pod was restarted. The
-  log line for a rejected ID token now also says why it was rejected.
+  log line for a rejected ID token now also says why it was rejected. (#127)
 
 ## [0.12.0] - 2026-12-07
 
@@ -2120,7 +2127,8 @@ First tagged release. Feature-complete for single-workspace teams.
 - Helm chart with migrate hook, NetworkPolicy, ServiceMonitor, PrometheusRule,
   and multi-arch (amd64 + arm64) scratch image.
 
-[Unreleased]: https://github.com/opendefensecloud/knot/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/opendefensecloud/knot/compare/v0.12.1...HEAD
+[0.12.1]: https://github.com/opendefensecloud/knot/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/opendefensecloud/knot/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/opendefensecloud/knot/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/opendefensecloud/knot/compare/v0.9.14...v0.10.0
