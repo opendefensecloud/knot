@@ -8,6 +8,12 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 
 ## [Unreleased]
 
+### Fixed
+- OIDC login keeps working when the identity provider replaces its signing
+  key. knot read the keys only at startup, so after a rotation every login
+  failed with `auth.oidc.exchange_failed` until the pod was restarted. The
+  log line for a rejected ID token now also says why it was rejected.
+
 ## [0.12.0] - 2026-12-07
 
 An integration release: knot can stream page changes to an external
