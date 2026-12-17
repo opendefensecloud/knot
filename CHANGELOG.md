@@ -13,7 +13,7 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
   of the browser's second or so, and moving along a toolbar swaps them at
   once. They also show when the keyboard moves focus onto the element, and
   never for touch. "Copy link" and "Share" in the page header are now icons
-  with a hint, like the buttons next to them.
+  with a hint, like the buttons next to them. (#130)
 
 ## [0.12.1] - 2026-12-10
 
