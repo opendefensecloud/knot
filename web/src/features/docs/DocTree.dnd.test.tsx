@@ -97,7 +97,7 @@ function layOut() {
     const scrolled = document.querySelector("[data-testid='sidebar']")?.scrollTop ?? 0;
     const box =
       i >= 0 ? { left: 0, top: i * ROW_H - scrolled, width: TREE_W, height: ROW_H }
-      : this.matches("[data-testid='doc-tree'] > ul") ? { left: 0, top: -scrolled, width: TREE_W, height: 400 }
+      : this.matches("[data-testid='doc-tree'] [role='tabpanel'] > ul") ? { left: 0, top: -scrolled, width: TREE_W, height: 400 }
       : { left: 0, top: 0, width: 0, height: 0 };
     const { left, top, width, height } = box;
     return { ...box, x: left, y: top, right: left + width, bottom: top + height, toJSON: () => box };
@@ -227,7 +227,7 @@ describe("DocTree — rows", () => {
 
   it("doesn't tell viewers, who can't move pages, how to drag them", async () => {
     renderTree("viewer");
-    await screen.findByText("a@x.test");
+    await screen.findByText("A", { selector: "div.truncate" });
     expect(descriptions(screen.getByTestId("doc-row-folder"))).toEqual(["level 1, 2 subpages"]);
   });
 });

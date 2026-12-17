@@ -332,7 +332,7 @@ describe("DocTree — Alt+arrow moves", () => {
   it("leaves Alt+arrows to the browser for viewers, who can't move pages", async () => {
     const fetchMock = server({ role: "viewer" });
     renderTree(fetchMock);
-    await screen.findByText("a@x.test");
+    await screen.findByText("A", { selector: "div.truncate" });
     expect(press(screen.getByTestId("doc-row-beta"), { key: "ArrowRight", altKey: true })).toBe(false);
     await settle();
     expect(moves(fetchMock)).toEqual([]);
@@ -407,7 +407,7 @@ describe("DocTree — the browser's own menu", () => {
 
   it("leaves the browser's menu on a page's link to a user with no row menu items", async () => {
     renderTree(server({ role: "viewer", pages: TEMPLATE_BETA }));
-    await screen.findByText("a@x.test");
+    await screen.findByText("A", { selector: "div.truncate" });
     const link = screen.getByTestId("doc-row-beta");
 
     const ev = createEvent.contextMenu(link);
@@ -418,7 +418,7 @@ describe("DocTree — the browser's own menu", () => {
 
   it("leaves Shift+F10 and the ContextMenu key to the browser for a user with no row menu items", async () => {
     renderTree(server({ role: "viewer", pages: TEMPLATE_BETA }));
-    await screen.findByText("a@x.test");
+    await screen.findByText("A", { selector: "div.truncate" });
     const link = screen.getByTestId("doc-row-beta");
 
     expect(press(link, { key: "F10", shiftKey: true })).toBe(false);

@@ -2,7 +2,7 @@ import { useMutation, useMutationState, useQuery, useQueryClient } from "@tansta
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 
-import { ChevronsDownUp, ChevronsUpDown, FileText, FilePlus, LayoutTemplate, Plus, X } from "lucide-react";
+import { ChevronsDownUp, ChevronsUpDown, FileText, FilePlus, LayoutTemplate, X } from "lucide-react";
 
 import {
   DndContext,
@@ -26,9 +26,10 @@ import { type Doc } from "../../lib/validators";
 import { ApiRequestError, type ApiError } from "../../lib/api";
 import { LIMIT_TOAST_KEY, limitErrorText, notifyFailure } from "../../lib/limitErrors";
 
-import { SidebarVersion } from "../about/SidebarVersion";
 import { FavoritesSection } from "../favorites/FavoritesSection";
 import { useFavorites } from "../favorites/useFavorites";
+import { SidebarFooter } from "../workspace/SidebarFooter";
+import { SidebarTabs } from "../workspace/SidebarTabs";
 import { WorkspaceHeader } from "../workspace/WorkspaceHeader";
 import { workspaceApi } from "../workspace/workspace.api";
 import { docsApi } from "./docs.api";
@@ -451,7 +452,10 @@ export function DocTree() {
 
   return (
     <div data-testid="doc-tree" className="flex flex-col h-full">
-      <WorkspaceHeader />
+      <WorkspaceHeader onNewDoc={canEdit ? () => setPickerOpen(true) : undefined} />
+      <SidebarTabs
+        pages={
+          <>
       {/* Outside the tree's DndContext: favorites are links, not drag sources. */}
       <FavoritesSection docs={list.data && "ok" in list.data ? list.data.ok : undefined} />
       <div className="px-3 pt-3 pb-1 flex items-center justify-between">
@@ -471,16 +475,6 @@ export function DocTree() {
               ) : (
                 <ChevronsDownUp size={14} aria-hidden />
               )}
-            </IconButton>
-          )}
-          {canEdit && (
-            <IconButton
-              data-testid="new-doc"
-              label="New document"
-              size="sm"
-              onClick={() => setPickerOpen(true)}
-            >
-              <Plus size={14} aria-hidden />
             </IconButton>
           )}
         </div>
@@ -577,6 +571,11 @@ export function DocTree() {
           </DragOverlay>
         </DndContext>
       )}
+          </>
+        }
+      />
+      {/* Outside the tabs: announcements of a move or a duplicate must reach
+          screen readers whichever panel shows. */}
       <div data-testid="tree-live" role="status" aria-live="polite" className="sr-only">
         {announcement}
       </div>
@@ -594,7 +593,7 @@ export function DocTree() {
           onConfirm={(include) => confirmDuplicate(dupAsk, include)}
         />
       )}
-      <SidebarVersion />
+      <SidebarFooter />
       {pickerOpen && (
         <NewDocPicker
           onClose={() => setPickerOpen(false)}

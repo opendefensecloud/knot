@@ -3,7 +3,8 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { SidebarVersion } from "./SidebarVersion";
+import { SessionProvider } from "../../auth/SessionContext";
+import { SidebarFooter } from "./SidebarFooter";
 
 afterEach(() => {
   cleanup();
@@ -18,13 +19,15 @@ function json(body: unknown, status = 200) {
 }
 
 function renderVersion(response: () => Promise<Response>) {
-  vi.stubGlobal("fetch", vi.fn(response));
+  vi.stubGlobal("fetch", vi.fn((url: string) => (url === "/api/whats-new" ? response() : json({ error: { code: "not_found", message: url, details: {} } }, 404))));
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={qc}>
-      <MemoryRouter>
-        <SidebarVersion />
-      </MemoryRouter>
+      <SessionProvider>
+        <MemoryRouter>
+          <SidebarFooter />
+        </MemoryRouter>
+      </SessionProvider>
     </QueryClientProvider>,
   );
   return qc;
@@ -39,7 +42,7 @@ const body = {
   unseen: [],
 };
 
-describe("SidebarVersion", () => {
+describe("SidebarFooter version", () => {
   it("shows the running version and links to the About page", async () => {
     renderVersion(() => json(body));
 
