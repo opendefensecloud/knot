@@ -1209,6 +1209,13 @@ impl knot_storage::UserStore for FailingFindById {
     ) -> Result<bool, knot_storage::UserStoreError> {
         self.inner.set_last_seen_version(id, current, version).await
     }
+    async fn set_sidebar_layout(
+        &self,
+        id: uuid::Uuid,
+        layout: &str,
+    ) -> Result<bool, knot_storage::UserStoreError> {
+        self.inner.set_sidebar_layout(id, layout).await
+    }
 }
 
 /// S6: not knowing the minter must not mean uncapped. Catches a lookup failure
