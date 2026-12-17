@@ -26,12 +26,17 @@ const CAUGHT_UP: WhatsNew = { version: "0.13.0", commit: "abc", released_on: nul
 type Opts = { layout?: "classic" | "tabs" | null; authKind?: "local" | "bot"; whatsNew?: WhatsNew };
 
 function setup({ layout = null, authKind = "local", whatsNew = CAUGHT_UP }: Opts = {}) {
+  let stored = layout;
   const fetch = vi.fn((url: string, init?: RequestInit) => {
     if (url === "/auth/session") {
-      return json({ user_id: "u1", email: "a@x.test", display_name: "A", workspace_id: "w1", role: "editor", auth_kind: authKind, sidebar_layout: layout });
+      return json({ user_id: "u1", email: "a@x.test", display_name: "A", workspace_id: "w1", role: "editor", auth_kind: authKind, sidebar_layout: stored });
     }
     if (url === "/api/whats-new") return json(whatsNew);
-    if (url === "/api/me/sidebar-layout" && init?.method === "PUT") return json(null, 204);
+    if (url === "/api/me/sidebar-layout" && init?.method === "PUT") {
+      // Stored, as the server does: the session refetched after a save says so.
+      stored = (JSON.parse(init.body as string) as { layout: "classic" | "tabs" }).layout;
+      return json(null, 204);
+    }
     return json({ error: { code: "not_found", message: url, details: {} } }, 404);
   });
   vi.stubGlobal("fetch", fetch);

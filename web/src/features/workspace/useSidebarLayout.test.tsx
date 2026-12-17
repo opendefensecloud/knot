@@ -19,9 +19,14 @@ function json(body: unknown, status = 200) {
 function Probe() {
   const { layout, chosen, setLayout } = useSidebarLayout();
   return (
-    <button type="button" data-testid="probe" onClick={() => setLayout("tabs")}>
-      {layout}/{String(chosen)}
-    </button>
+    <>
+      <button type="button" data-testid="probe" onClick={() => setLayout("tabs")}>
+        {layout}/{String(chosen)}
+      </button>
+      <button type="button" data-testid="probe-classic" onClick={() => setLayout("classic")}>
+        classic
+      </button>
+    </>
   );
 }
 
@@ -78,6 +83,27 @@ describe("useSidebarLayout", () => {
     expect(put).toBeTruthy();
     expect(JSON.parse(put![1]!.body as string)).toEqual({ layout: "tabs" });
     release();
+  });
+
+  it("saves one switch after the other, so the last click wins on the account", async () => {
+    const gates: Array<() => void> = [];
+    const fetch = setup({ ...BASE, sidebar_layout: null }, () =>
+      new Promise<void>((r) => gates.push(r)).then(() => json(null, 204)),
+    );
+    await waitFor(() => expect(shown()).toBe("classic/false"));
+    fireEvent.click(screen.getByTestId("probe")); // tabs
+    fireEvent.click(screen.getByTestId("probe-classic")); // classic, right after
+    await waitFor(() => expect(shown()).toBe("classic/true"));
+    const putBodies = () =>
+      fetch.mock.calls
+        .filter(([u, i]) => u === "/api/me/sidebar-layout" && i?.method === "PUT")
+        .map(([, i]) => JSON.parse(i!.body as string) as unknown);
+    // The second save waits for the first: no two PUTs race each other.
+    await waitFor(() => expect(putBodies()).toEqual([{ layout: "tabs" }]));
+    gates.shift()!();
+    await waitFor(() => expect(putBodies()).toEqual([{ layout: "tabs" }, { layout: "classic" }]));
+    gates.shift()!();
+    await waitFor(() => expect(shown()).toBe("classic/true"));
   });
 
   it("a failed save rolls back and says so", async () => {

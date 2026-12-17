@@ -37,6 +37,9 @@ export function useSidebarLayout(): {
   const stored = session.data && "ok" in session.data ? session.data.ok.sidebar_layout : undefined;
 
   const { mutate } = useMutation({
+    // One save after the other: two quick switches must reach the server in
+    // the order they were made, or the account could keep the first.
+    scope: { id: "sidebar-layout" },
     mutationFn: async (layout: SidebarLayout) => {
       const r = await sidebarLayoutApi.set(layout);
       if ("error" in r) throw new ApiRequestError(r.error);
@@ -53,6 +56,13 @@ export function useSidebarLayout(): {
       if (ctx?.prev) qc.setQueryData(SESSION_KEY, ctx.prev);
       void qc.invalidateQueries({ queryKey: SESSION_KEY });
       notify("error", "Couldn't change the sidebar.");
+    },
+    // Once the last pending switch is saved, take the account's word for it;
+    // a session refetch that raced a save may have written the old value back.
+    onSettled: () => {
+      if (qc.isMutating({ predicate: (m) => m.options.scope?.id === "sidebar-layout" }) <= 1) {
+        void qc.invalidateQueries({ queryKey: SESSION_KEY });
+      }
     },
   });
 

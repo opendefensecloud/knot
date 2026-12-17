@@ -14,11 +14,16 @@ function json(body: unknown, status = 200) {
 }
 
 function setup(layout: "classic" | "tabs" | null) {
+  let stored = layout;
   const fetch = vi.fn((url: string, init?: RequestInit) => {
     if (url === "/auth/session") {
-      return json({ user_id: "u1", email: "a@x.test", display_name: "A", workspace_id: "w1", role: "viewer", sidebar_layout: layout });
+      return json({ user_id: "u1", email: "a@x.test", display_name: "A", workspace_id: "w1", role: "viewer", sidebar_layout: stored });
     }
-    if (url === "/api/me/sidebar-layout" && init?.method === "PUT") return json(null, 204);
+    if (url === "/api/me/sidebar-layout" && init?.method === "PUT") {
+      // Stored, as the server does: the session refetched after a save says so.
+      stored = (JSON.parse(init.body as string) as { layout: "classic" | "tabs" }).layout;
+      return json(null, 204);
+    }
     return json({ error: { code: "not_found", message: url, details: {} } }, 404);
   });
   vi.stubGlobal("fetch", fetch);
