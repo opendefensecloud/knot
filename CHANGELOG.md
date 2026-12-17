@@ -15,7 +15,7 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
   no longer a popup) and Tasks (your open tasks, to tick off or open). The
   sidebar remembers the open tab; opening a page from Inbox or Tasks
   switches back to Pages. Templates, Archive, Members and Settings moved to
-  icons in the footer, next to your name and the version.
+  icons in the footer, next to your name and the version (#131).
 
 ## [0.12.1] - 2026-12-10
 
