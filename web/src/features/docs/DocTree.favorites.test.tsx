@@ -109,7 +109,7 @@ async function starReady(id: string) {
 describe("DocTree — favorites", () => {
   it("viewer sees star and menu item", async () => {
     renderTree(server({ role: "viewer" }));
-    await screen.findByText("A", { selector: "div.truncate" });
+    await screen.findByText("a@x.test");
     const star = await starReady("alpha");
     expect(star).toHaveAccessibleName("Add to favorites");
     // The label says what a press does; a pressed state on top would
@@ -128,7 +128,7 @@ describe("DocTree — favorites", () => {
 
   it("puts Add to favorites first in an editor's row menu", async () => {
     renderTree(server({ role: "editor" }));
-    await screen.findByText("A", { selector: "div.truncate" });
+    await screen.findByText("a@x.test");
     await starReady("alpha");
     await waitFor(() => expect(screen.getAllByRole("button", { name: "More" }).length).toBeGreaterThan(0));
 
@@ -141,7 +141,7 @@ describe("DocTree — favorites", () => {
   it("starring from the tree adds to favorites", async () => {
     const fetchMock = server({ role: "viewer" });
     renderTree(fetchMock);
-    await screen.findByText("A", { selector: "div.truncate" });
+    await screen.findByText("a@x.test");
     const star = await starReady("beta");
     expect(screen.queryByTestId("favorites")).toBeNull();
 
@@ -158,7 +158,7 @@ describe("DocTree — favorites", () => {
 
   it("unstarring from the context menu removes it from favorites", async () => {
     renderTree(server({ role: "viewer", favorites: [fav("alpha", "Alpha")] }));
-    await screen.findByText("A", { selector: "div.truncate" });
+    await screen.findByText("a@x.test");
     await screen.findByTestId("fav-row-alpha");
 
     fireEvent.contextMenu(screen.getByTestId("doc-row-alpha"));
@@ -172,7 +172,7 @@ describe("DocTree — favorites", () => {
 
   it("star button is revealed on keyboard focus", async () => {
     renderTree(server({ role: "viewer", favorites: [fav("alpha")] }));
-    await screen.findByText("A", { selector: "div.truncate" });
+    await screen.findByText("a@x.test");
     await screen.findByTestId("fav-row-alpha");
 
     const unstarred = screen.getByTestId("tree-star-beta").className.split(/\s+/);
@@ -189,7 +189,7 @@ describe("DocTree — favorites", () => {
   it("star is disabled while favorites load", async () => {
     const gate = new Promise<unknown>(() => {});
     renderTree(server({ role: "viewer", favoritesGate: gate }));
-    await screen.findByText("A", { selector: "div.truncate" });
+    await screen.findByText("a@x.test");
 
     const star = await screen.findByTestId("tree-star-alpha");
     expect(star).toBeDisabled();
@@ -203,7 +203,7 @@ describe("DocTree — favorites", () => {
   it("an editor's row menu leaves the favorites item out while favorites load", async () => {
     const gate = new Promise<unknown>(() => {});
     renderTree(server({ role: "editor", favoritesGate: gate }));
-    await screen.findByText("A", { selector: "div.truncate" });
+    await screen.findByText("a@x.test");
     await waitFor(() => expect(screen.getAllByRole("button", { name: "More" }).length).toBeGreaterThan(0));
 
     fireEvent.contextMenu(screen.getByTestId("doc-row-alpha"));
@@ -213,7 +213,7 @@ describe("DocTree — favorites", () => {
 
   it("a viewer keeps the browser's menu when favorites fail to load", async () => {
     renderTree(server({ role: "viewer", favoritesStatus: 500 }));
-    await screen.findByText("A", { selector: "div.truncate" });
+    await screen.findByText("a@x.test");
     const star = await screen.findByTestId("tree-star-alpha");
     expect(star).toBeDisabled();
 
@@ -225,14 +225,14 @@ describe("DocTree — favorites", () => {
 
   it("star stays visible where there is no hover, so a tap never hits it unseen", async () => {
     renderTree(server({ role: "viewer" }));
-    await screen.findByText("A", { selector: "div.truncate" });
+    await screen.findByText("a@x.test");
     const star = await starReady("alpha");
     expect(star.className.split(/\s+/)).toContain("[@media(hover:none)]:opacity-100");
   });
 
   it("unstarring the only favorite by keyboard moves focus to its tree row", async () => {
     renderTree(server({ role: "viewer", favorites: [fav("beta", "Beta")] }));
-    await screen.findByText("A", { selector: "div.truncate" });
+    await screen.findByText("a@x.test");
     const btn = await screen.findByTestId("fav-unstar-beta");
     await waitFor(() => expect(screen.getByTestId("tree-star-beta")).not.toBeDisabled());
 
@@ -245,7 +245,7 @@ describe("DocTree — favorites", () => {
   it("removing a page from templates refetches favorites", async () => {
     const fetchMock = server({ role: "owner" });
     renderTree(fetchMock);
-    await screen.findByText("A", { selector: "div.truncate" });
+    await screen.findByText("a@x.test");
     await starReady("alpha");
     const favGets = () =>
       fetchMock.mock.calls.filter(([u, i]) => u === "/api/me/favorites" && (i?.method ?? "GET") === "GET").length;
@@ -260,7 +260,7 @@ describe("DocTree — favorites", () => {
 
   it("offers no star on a template, which can't be a favorite", async () => {
     renderTree(server({ role: "viewer" }));
-    await screen.findByText("A", { selector: "div.truncate" });
+    await screen.findByText("a@x.test");
     await starReady("alpha");
 
     expect(screen.getByTestId("doc-row-tpl")).toBeInTheDocument();
@@ -269,7 +269,7 @@ describe("DocTree — favorites", () => {
 
   it("no duplicate ids", async () => {
     renderTree(server({ role: "editor", favorites: [fav("beta")] }));
-    await screen.findByText("A", { selector: "div.truncate" });
+    await screen.findByText("a@x.test");
     await screen.findByTestId("fav-row-beta");
 
     expect(document.querySelectorAll('[data-testid="doc-row-beta"]')).toHaveLength(1);
@@ -280,7 +280,7 @@ describe("DocTree — favorites", () => {
 
   it("renders the Favorites section above the Documents header, outside the tree", async () => {
     renderTree(server({ role: "viewer", favorites: [fav("beta")] }));
-    await screen.findByText("A", { selector: "div.truncate" });
+    await screen.findByText("a@x.test");
     const section = await screen.findByTestId("favorites");
     const documents = screen.getByText("Documents");
 

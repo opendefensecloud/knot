@@ -197,7 +197,7 @@ describe("Duplicate… in the row menu", () => {
 
   it("is not offered to a viewer", async () => {
     renderTree(server({ role: "viewer" }));
-    await screen.findByText("A", { selector: "div.truncate" });
+    await screen.findByText("a@x.test");
     fireEvent.contextMenu(screen.getByTestId("doc-row-notes"));
     expect(screen.queryByTestId("ctx-duplicate")).toBeNull();
   });
