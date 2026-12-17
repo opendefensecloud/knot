@@ -92,7 +92,7 @@ export function TableMenu({ editor, btnClass }: { editor: Editor; btnClass: stri
       <button
         type="button"
         data-testid="toolbar-table"
-        title="Insert table"
+        data-tooltip="Insert table"
         aria-label="Insert table"
         onClick={() => {
           setOpen(false);
@@ -129,7 +129,7 @@ export function TableMenu({ editor, btnClass }: { editor: Editor; btnClass: stri
         ref={buttonRef}
         type="button"
         data-testid="toolbar-table-menu"
-        title="Table"
+        data-tooltip="Table"
         aria-label="Table"
         aria-haspopup="menu"
         aria-expanded={open}

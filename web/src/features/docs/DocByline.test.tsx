@@ -78,7 +78,7 @@ describe("DocByline", () => {
 
     const button = await screen.findByTestId("doc-contributors-button");
     expect(button).toHaveTextContent(/1 contributor$/);
-    expect(button.querySelectorAll("span[title]")).toHaveLength(1);
+    expect(button.querySelectorAll("span[data-tooltip]")).toHaveLength(1);
   });
 
   it("caps the avatar stack at three but counts everyone", async () => {
@@ -97,10 +97,10 @@ describe("DocByline", () => {
 
     const button = await screen.findByTestId("doc-contributors-button");
     expect(button).toHaveTextContent(/5 contributors$/);
-    const avatars = [...button.querySelectorAll("span[title]")];
+    const avatars = [...button.querySelectorAll("span[data-tooltip]")];
     expect(avatars).toHaveLength(3);
     // The stack shows the most recent editors, which the server lists first.
-    expect(avatars.map((a) => a.getAttribute("title"))).toEqual(["Bob", "Carol", "Dan"]);
+    expect(avatars.map((a) => a.getAttribute("data-tooltip"))).toEqual(["Bob", "Carol", "Dan"]);
   });
 
   it("opens the list on click, in server order, and refetches it", async () => {
@@ -144,7 +144,7 @@ describe("DocByline", () => {
     const row = screen.getByTestId("doc-contributor-u-bob");
     expect(row).toHaveTextContent("Bob");
     const when = within(row).getByText("edited 2h ago");
-    expect(when).toHaveAttribute("title", new Date(last).toLocaleString());
+    expect(when).toHaveAttribute("data-tooltip", new Date(last).toLocaleString());
   });
 
   it("closes on Escape and hands focus back to the button", async () => {

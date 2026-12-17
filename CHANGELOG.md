@@ -8,6 +8,13 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 
 ## [Unreleased]
 
+### Changed
+- Hints on buttons and other elements show after a quarter second instead
+  of the browser's second or so, and moving along a toolbar swaps them at
+  once. They also show when the keyboard moves focus onto the element, and
+  never for touch. "Copy link" and "Share" in the page header are now icons
+  with a hint, like the buttons next to them.
+
 ## [0.12.1] - 2026-12-10
 
 A fix release: single sign-on keeps working when the identity provider

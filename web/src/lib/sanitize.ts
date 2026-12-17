@@ -16,7 +16,9 @@ export function sanitizeSvg(svg: string): string {
   return DOMPurify.sanitize(svg, {
     USE_PROFILES: { svg: true, svgFilters: true },
     FORBID_TAGS: ["script", "foreignObject"],
-    FORBID_ATTR: ["onload", "onerror", "onclick"],
+    // `data-tooltip` would make the app's tooltip layer show the author's
+    // text as if it were knot's own hint.
+    FORBID_ATTR: ["onload", "onerror", "onclick", "data-tooltip"],
   });
 }
 

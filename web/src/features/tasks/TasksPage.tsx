@@ -149,7 +149,7 @@ export default function TasksPage() {
             disabled={refreshing}
             onClick={() => { void onRefresh(); }}
             className="inline-flex items-center gap-1.5 h-8 px-3 rounded border border-border bg-surface text-fg-muted hover:text-fg hover:bg-muted text-sm transition-colors disabled:opacity-50"
-            title="Re-fetch the tasks index"
+            data-tooltip="Re-fetch the tasks index"
           >
             <RefreshCw size={14} className={refreshing ? "animate-spin" : ""} aria-hidden />
             Refresh
@@ -210,10 +210,11 @@ export default function TasksPage() {
                                 ? "bg-amber-500/15 text-amber-600"
                                 : "bg-muted text-fg-muted"
                           }`}
-                          title={new Date(t.due_at).toLocaleString()}
+                          data-tooltip={new Date(t.due_at).toLocaleString()}
                         >
                           <Calendar size={11} aria-hidden />
                           {formatDue(t.due_at)}
+                          <span className="sr-only">, {new Date(t.due_at).toLocaleString()}</span>
                         </span>
                       )}
                     </li>
