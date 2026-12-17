@@ -12,7 +12,7 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 - The table menu adds rows above and columns to the left, not only below
   and to the right. A row added above the header row becomes the new
   header, and the old header turns into the first body row, so the table
-  keeps the one header row Markdown allows.
+  keeps the one header row Markdown allows. (#129)
 
 ## [0.12.1] - 2026-12-10
 
