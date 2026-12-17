@@ -17,13 +17,13 @@
 - Keep test ids: `sidebar-search`, `sidebar-inbox`, `sidebar-tasks`, `sidebar-templates`, `sidebar-archive`, `sidebar-members`, `sidebar-settings`, `sidebar-version`, `new-doc`, `toggle-all`, `notification-row`, `notifications-open-inbox`, `inbox-badge`. `notifications-dropdown` moves to the Inbox panel.
 - Icon-only buttons use `IconButton` (quick hint via `data-tooltip`, #130) and an `aria-label`.
 - Archive icon only for workspace role `owner` or `editor`; New page only for those too (as today).
-- localStorage key for the tab: `knot.sidebarTab`.
+- localStorage key for the tab: `knot.navTab`.
 
 ## Review Focus
 
 1. A viewer: no New page button, no Archive icon, tabs still work.
 2. Inbox or Tasks request pending, failing or empty: a short line instead of an empty panel.
-3. `knot.sidebarTab` holds garbage or localStorage throws: the sidebar opens on Pages.
+3. `knot.navTab` holds garbage or localStorage throws: the sidebar opens on Pages.
 4. Switching to Inbox and back keeps the tree's expanded rows (tree stays mounted, only hidden).
 5. Narrowest sidebar (the resize minimum) and the phone drawer: tab labels don't wrap or overflow.
 
@@ -36,7 +36,7 @@
 - Test: `web/src/stores/ui.sidebarTab.test.ts`
 
 **Interfaces:**
-- Produces: `export type SidebarTab = "pages" | "inbox" | "tasks"`; `export function readInitialSidebarTab(): SidebarTab`; store fields `sidebarTab: SidebarTab`, `setSidebarTab(tab: SidebarTab): void` (persists to `knot.sidebarTab`, ignores storage errors).
+- Produces: `export type SidebarTab = "pages" | "inbox" | "tasks"`; `export function readInitialSidebarTab(): SidebarTab`; store fields `sidebarTab: SidebarTab`, `setSidebarTab(tab: SidebarTab): void` (persists to `knot.navTab`, ignores storage errors).
 
 - [ ] **Step 1: Write the failing tests**
   - `it("starts on Pages when nothing is stored")` → `readInitialSidebarTab() === "pages"`.
