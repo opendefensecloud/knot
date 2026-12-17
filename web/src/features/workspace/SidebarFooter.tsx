@@ -10,7 +10,7 @@ const ICON_LINK =
 
 function IconLink({ to, label, testId, children }: { to: string; label: string; testId: string; children: ReactNode }) {
   return (
-    <Link to={to} data-testid={testId} aria-label={label} data-tooltip={label} className={ICON_LINK}>
+    <Link to={to} data-testid={testId} aria-label={label} title={label} className={ICON_LINK}>
       {children}
     </Link>
   );
@@ -39,7 +39,7 @@ export function SidebarFooter() {
         {initial}
       </div>
       <div className="min-w-0 flex-1 leading-tight">
-        <div className="text-[13px] font-semibold text-fg truncate" data-tooltip={user?.email ?? undefined}>
+        <div className="text-[13px] font-semibold text-fg truncate" title={user?.email ?? undefined}>
           {user?.display_name ?? ""}
         </div>
         {version !== null && (

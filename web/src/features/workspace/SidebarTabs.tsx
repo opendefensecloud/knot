@@ -15,7 +15,9 @@ const TABS: { tab: NavTab; label: string; testId: string; icon: ReactNode }[] = 
 /**
  * Pages · Inbox · Tasks. The Pages panel (`pages`: favorites and the tree)
  * stays mounted while another tab shows, so the tree keeps its expanded rows
- * and scroll position; Inbox and Tasks load only while open.
+ * and drag state; Inbox and Tasks load only while open. (The scroll position
+ * needs no keeping: the tabs scroll with the tree, so switching tabs happens
+ * with the sidebar scrolled up to them anyway.)
  *
  * A WAI-ARIA tablist with automatic activation: the arrow keys, Home and
  * End move between tabs and select them.
@@ -94,7 +96,7 @@ export function SidebarTabs({ pages }: { pages: ReactNode }) {
         hidden={active !== "pages"}
         // A display class would override `hidden` (author CSS beats the UA
         // stylesheet's [hidden] rule), so it is set only while shown.
-        className={active === "pages" ? "flex flex-col" : undefined}
+        className={active === "pages" ? "flex flex-col flex-1" : undefined}
       >
         {pages}
       </div>

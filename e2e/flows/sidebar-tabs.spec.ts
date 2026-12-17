@@ -7,7 +7,8 @@
  *    the sidebar back to Pages, with that page's row in view;
  *  - the open tab survives a reload (localStorage "knot.navTab");
  *  - at the narrowest sidebar the three tab labels stay on one line;
- *  - the rarely used pages sit in the footer.
+ *  - the rarely used pages sit in the footer;
+ *  - the tree's drop area still reaches down to the footer.
  */
 import { expect, test, type Page } from "@playwright/test";
 
@@ -37,6 +38,13 @@ test("the sidebar's tabs: inbox to page, remembered tab, footer, narrow width", 
   await owner.getByTestId("setup-password").fill(OWNER.password);
   await owner.getByTestId("setup-submit").click();
   await owner.waitForURL(/\/(?:doc\/.+)?$/);
+
+  // The tree's list fills the column down to the footer, so a drop in the
+  // blank space below the last row still lands (next to the last row).
+  const list = owner.locator("[data-testid='doc-tree'] [role='tabpanel'] > ul");
+  const listBox = await list.boundingBox();
+  const footerBox = await owner.getByTestId("sidebar-members").locator("xpath=ancestor::div[contains(@class,'sticky')]").boundingBox();
+  expect((listBox?.y ?? 0) + (listBox?.height ?? 0)).toBeGreaterThanOrEqual((footerBox?.y ?? 0) - 2);
 
   // The footer holds the rarely used pages.
   await expect(owner.getByTestId("sidebar-members")).toBeVisible();

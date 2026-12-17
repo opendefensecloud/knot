@@ -44,6 +44,22 @@ describe("SidebarFooter", () => {
     expect(await screen.findByTestId("sidebar-archive")).toHaveAttribute("href", "/archive");
   });
 
+  // Native hints until the app-wide tooltip layer (#130) lands on main:
+  // main reads only `title`, nothing reads `data-tooltip` there yet.
+  it("names each icon and the email on hover", async () => {
+    renderFooter("owner");
+    await screen.findByText("Marco");
+    for (const [id, label] of [
+      ["sidebar-templates", "Templates"],
+      ["sidebar-archive", "Archive"],
+      ["sidebar-members", "Members"],
+      ["sidebar-settings", "Settings"],
+    ] as const) {
+      expect(screen.getByTestId(id)).toHaveAttribute("title", label);
+    }
+    expect(screen.getByText("Marco")).toHaveAttribute("title", "marco@example.test");
+  });
+
   it("links the version to About", async () => {
     renderFooter("editor");
     const version = await screen.findByTestId("sidebar-version");
