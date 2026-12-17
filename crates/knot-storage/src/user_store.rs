@@ -182,8 +182,7 @@ fn map_user_violation(e: sqlx::Error) -> UserStoreError {
 /// Shared SELECT column list. As with `doc_store::COLS`, this constant is the
 /// only value interpolated into the query strings that `AssertSqlSafe` wraps;
 /// all caller-supplied values stay `$N` binds.
-const SELECT_USER_COLS: &str =
-    "id, email::text, display_name, password_hash, oidc_subject, oidc_issuer, created_at, kind, sidebar_layout";
+const SELECT_USER_COLS: &str = "id, email::text, display_name, password_hash, oidc_subject, oidc_issuer, created_at, kind, sidebar_layout";
 
 #[async_trait]
 impl UserStore for PgUserStore {
