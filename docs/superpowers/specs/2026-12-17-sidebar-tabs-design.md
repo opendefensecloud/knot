@@ -29,8 +29,8 @@ today.
    Search (opens the ⌘K palette, `sidebar-search`) and New page (the
    existing New document picker, blank or from a template, `new-doc`).
 2. **Tabs:** `Pages · Inbox · Tasks`, underline style, accent underline on
-   the active tab. Inbox shows an unread dot; the count stays in the tab's
-   accessible name. Keyboard: a proper `tablist` (arrow keys move, Enter or
+   the active tab. Inbox shows the unread count as a small pill, as today;
+   the count is also in the tab's accessible name. Keyboard: a proper `tablist` (arrow keys move, Enter or
    Space selects).
 3. **Tab panel:**
    - *Pages* (default): Favorites, Documents (collapse-all stays in the

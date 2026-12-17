@@ -8,6 +8,15 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 
 ## [Unreleased]
 
+### Changed
+- The sidebar is calmer and the page tree starts higher. At the top are
+  knot's name with Search (⌘K) and New page, then three tabs: Pages
+  (favorites, documents, shared with you), Inbox (the latest notifications,
+  no longer a popup) and Tasks (your open tasks, to tick off or open). The
+  sidebar remembers the open tab; opening a page from Inbox or Tasks
+  switches back to Pages. Templates, Archive, Members and Settings moved to
+  icons in the footer, next to your name and the version.
+
 ## [0.12.1] - 2026-12-10
 
 A fix release: single sign-on keeps working when the identity provider

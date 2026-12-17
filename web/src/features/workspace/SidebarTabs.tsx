@@ -68,14 +68,20 @@ export function SidebarTabs({ pages }: { pages: ReactNode }) {
               tabIndex={selected ? 0 : -1}
               data-testid={testId}
               onClick={() => setNavTab(tab)}
-              className={`relative flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 h-9 -mb-px border-b-2 text-[13px] whitespace-nowrap transition-colors ease-swift duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-t ${
+              className={`flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 h-9 -mb-px border-b-2 text-[13px] whitespace-nowrap transition-colors ease-swift duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded-t ${
                 selected ? "border-accent text-fg font-semibold" : "border-transparent text-fg-muted hover:text-fg"
               }`}
             >
               {icon}
               <span className="truncate">{label}</span>
               {tab === "inbox" && badge !== "" && (
-                <span data-testid="inbox-badge" aria-hidden className="absolute top-2 right-2 h-1.5 w-1.5 rounded-full bg-accent" />
+                <span
+                  data-testid="inbox-badge"
+                  aria-hidden
+                  className="min-w-[16px] h-4 px-1 rounded-full bg-accent text-accent-fg text-[10px] font-semibold leading-4 text-center"
+                >
+                  {badge}
+                </span>
               )}
             </button>
           );
