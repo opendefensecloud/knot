@@ -74,6 +74,9 @@ test("the sidebar's tabs: inbox to page, remembered tab, footer, narrow width", 
   await expect(mara.getByTestId("inbox-badge")).toHaveText("1");
   await mara.getByTestId("sidebar-inbox").click();
   await expect(mara.getByTestId("sidebar-inbox")).toHaveAttribute("aria-selected", "true");
+  // Only the open tab's panel shows: the tree is out of sight while Inbox is open.
+  await expect(mara.getByTestId("notifications-dropdown")).toBeVisible();
+  await expect(mara.getByTestId("doc-tree").locator("[data-testid^='tree-row-']").first()).toBeHidden();
   await mara.getByTestId("notification-row").first().click();
   await mara.waitForURL(new RegExp(`/doc/${docId}`));
   await expect(mara.getByTestId("sidebar-pages")).toHaveAttribute("aria-selected", "true");

@@ -92,7 +92,9 @@ export function SidebarTabs({ pages }: { pages: ReactNode }) {
         id={`${id}-pages-panel`}
         aria-labelledby={`${id}-pages-tab`}
         hidden={active !== "pages"}
-        className="flex flex-col"
+        // A display class would override `hidden` (author CSS beats the UA
+        // stylesheet's [hidden] rule), so it is set only while shown.
+        className={active === "pages" ? "flex flex-col" : undefined}
       >
         {pages}
       </div>
