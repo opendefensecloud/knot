@@ -9,6 +9,9 @@
  *  - at the narrowest sidebar the three tab labels stay on one line;
  *  - the rarely used pages sit in the footer;
  *  - the tree's drop area still reaches down to the footer.
+ *
+ * The tabs are opt-in (classic is the default), so each user first takes
+ * the offer on the one-time card.
  */
 import { expect, test, type Page } from "@playwright/test";
 
@@ -27,6 +30,12 @@ async function signIn(page: Page, who: { email: string; password: string }) {
   await page.waitForURL(/\/(?:doc\/.+)?$/);
 }
 
+/** Takes the one-time offer of the new sidebar. */
+async function chooseTabs(page: Page) {
+  await page.getByTestId("sidebar-layout-try").click();
+  await expect(page.getByRole("tablist")).toBeVisible();
+}
+
 test("the sidebar's tabs: inbox to page, remembered tab, footer, narrow width", async ({ browser }) => {
   test.setTimeout(120_000);
 
@@ -38,6 +47,7 @@ test("the sidebar's tabs: inbox to page, remembered tab, footer, narrow width", 
   await owner.getByTestId("setup-password").fill(OWNER.password);
   await owner.getByTestId("setup-submit").click();
   await owner.waitForURL(/\/(?:doc\/.+)?$/);
+  await chooseTabs(owner);
 
   // The tree's list fills the column down to the footer, so a drop in the
   // blank space below the last row still lands (next to the last row).
@@ -79,6 +89,7 @@ test("the sidebar's tabs: inbox to page, remembered tab, footer, narrow width", 
   const maraCtx = await browser.newContext();
   const mara = await maraCtx.newPage();
   await signIn(mara, MARA);
+  await chooseTabs(mara);
   await expect(mara.getByTestId("inbox-badge")).toHaveText("1");
   await mara.getByTestId("sidebar-inbox").click();
   await expect(mara.getByTestId("sidebar-inbox")).toHaveAttribute("aria-selected", "true");

@@ -1,6 +1,10 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
+import { answerLayoutCard } from "../support/layoutCard";
 import { reset } from "../support/reset";
+
+// New users get the one-time sidebar card; this spec keeps the classic sidebar.
+test.beforeEach(async ({ page }) => answerLayoutCard(page));
 
 // Each test bootstraps through /setup, and POST /auth/setup answers 410 once
 // an owner exists, so reset per test, not once per file.
