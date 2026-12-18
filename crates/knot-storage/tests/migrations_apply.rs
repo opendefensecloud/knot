@@ -4667,6 +4667,28 @@ fn api_keys_migrations_take_their_locks_through_the_helper() {
     }
 }
 
+/// The `sidebar_layout` migration takes its lock on `users` through
+/// `knot_lock_tables`, before the ALTER and inside sqlx's transaction. A bare
+/// ALTER TABLE would wait behind a long transaction without a limit, with
+/// every sign-in and edit save queued behind it.
+#[test]
+fn user_sidebar_layout_migration_takes_its_lock_through_the_helper() {
+    let sql = include_str!("../../../migrations/20261217120000_user_sidebar_layout.sql");
+    assert!(
+        sql.contains("SET LOCAL lock_timeout = '5s';"),
+        "lock_timeout went missing"
+    );
+    let helper = "SELECT knot_lock_tables('20261217120000_user_sidebar_layout', \
+                  ARRAY['users']::regclass[], 'ACCESS EXCLUSIVE');";
+    let helper_at = sql.find(helper).expect("no helper call on users");
+    let alter_at = sql.find("ALTER TABLE users").expect("no ALTER TABLE users");
+    assert!(helper_at < alter_at, "the lock is taken after the ALTER");
+    assert!(
+        !sql.lines().any(|l| l.trim() == "-- no-transaction"),
+        "SET LOCAL does nothing outside sqlx's migration transaction"
+    );
+}
+
 /// The `pending_revs` migration takes its lock through `knot_lock_tables`,
 /// up front, inside sqlx's transaction, and changes only the catalog: no
 /// default (which would rewrite nothing but is not wanted), no lock taken
