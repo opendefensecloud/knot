@@ -1,14 +1,13 @@
 import { X } from "lucide-react";
 import { useId } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 
 import { Button } from "../../components/ui/Button";
 import { IconButton } from "../../components/ui/IconButton";
 import { useViewport } from "../../hooks/useViewport";
-import { useUi } from "../../stores/ui";
 
 import { missedReleasesText } from "./about";
-import { useMarkSeen, useWhatsNew } from "./useWhatsNew";
+import { useMarkSeen, useWhatsNew, useWhatsNewCardVisible } from "./useWhatsNew";
 
 /**
  * The card a user gets the first time they open knot after an upgrade. It
@@ -20,15 +19,12 @@ export function WhatsNewCard() {
   const q = useWhatsNew();
   const markSeen = useMarkSeen();
   const nav = useNavigate();
-  const { pathname } = useLocation();
   const mobile = useViewport() === "mobile";
-  const sidebarOpen = useUi((s) => s.sidebarOpen);
+  const visible = useWhatsNewCardVisible();
   const titleId = useId();
 
   const info = q.data && "ok" in q.data ? q.data.ok : null;
-  if (!info || info.dev || info.unseen.length === 0 || pathname === "/about") return null;
-  // On a phone the open menu drawer has the whole screen; the card waits.
-  if (mobile && sidebarOpen) return null;
+  if (!visible || !info) return null;
 
   return (
     <section

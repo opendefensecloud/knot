@@ -14,6 +14,38 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
   once. They also show when the keyboard moves focus onto the element, and
   never for touch. "Copy link" and "Share" in the page header are now icons
   with a hint, like the buttons next to them. (#130)
+### Added
+- The table menu adds rows above and columns to the left, not only below
+  and to the right. A row added above the header row becomes the new
+  header, and the old header turns into the first body row, so the table
+  keeps the one header row Markdown allows. (#129)
+### Fixed
+- Tests clean up after themselves on the dev Postgres. Every test made its
+  own `t_*` database and none was ever dropped; 12k of them kept the idle
+  container at ~45 % CPU (the autovacuum launcher visits each one in turn)
+  and took 115 GB of disk. Creating a test database now drops the ones
+  older than an hour first, and all with the old name (`t_<uuid>`) that
+  no one is connected to. The first test run after pulling clears the
+  backlog once, which can take a few minutes; `make db.cleanup` does the
+  same up front. (#119)
+- Tables of contents list at most 5,000 entries and write at most 1 MiB
+  per page together, on public share pages and in DOCX and ODT exports,
+  counting each entry as written (escaped, and on share pages with its
+  link). A page with many boxes and many or very long headings could
+  otherwise make share pages and exports very large; a box that reaches
+  the limit lists the headings that fit and then "Too many headings to
+  list". (#116)
+### Added
+- A new sidebar to try. Its page tree starts higher: at the top are knot's
+  name with Search (⌘K) and New page, then three tabs: Pages (favorites,
+  documents, shared with you), Inbox (the latest notifications, no longer a
+  popup) and Tasks (your open tasks, to tick off or open). It remembers the
+  open tab; opening a page from Inbox or Tasks switches back to Pages.
+  Templates, Archive, Members and Settings sit as icons in the footer, next
+  to your name and the version. The classic sidebar stays the default: a
+  card offers the new one once, and Settings → Appearance → Sidebar switches
+  either way. The choice is stored with your account, so it follows you to
+  every device. One small database migration (#131).
 
 ## [0.12.1] - 2026-12-10
 

@@ -29,6 +29,38 @@ function renderToolbar(b: BoundEditor) {
 
 const rows = (b: BoundEditor) => b.editor.view.dom.querySelectorAll("tr").length;
 
+const TABLE_HTML =
+  "<table><tr><th><p>H1</p></th><th><p>H2</p></th></tr><tr><td><p>a</p></td><td><p>b</p></td></tr></table>";
+
+/** Each row as `th:<text>` / `td:<text>` per cell, top to bottom. */
+function grid(b: BoundEditor): string[][] {
+  const out: string[][] = [];
+  b.editor.state.doc.descendants((node) => {
+    if (node.type.name === "table_row") {
+      const cells: string[] = [];
+      node.forEach((c) => cells.push(`${c.type.name === "table_header" ? "th" : "td"}:${c.textContent}`));
+      out.push(cells);
+      return false;
+    }
+    return true;
+  });
+  return out;
+}
+
+/** Puts the caret inside the text `t`. */
+function caretIn(b: BoundEditor, t: string) {
+  let at = -1;
+  b.editor.state.doc.descendants((node, pos) => {
+    if (at < 0 && node.isText && node.text === t) at = pos + 1;
+  });
+  placeSelection(b, at);
+}
+
+function runFromMenu(testId: string) {
+  fireEvent.click(screen.getByTestId("toolbar-table-menu"));
+  fireEvent.click(screen.getByTestId(testId));
+}
+
 describe("toolbar table menu", () => {
   it("inserts a table outside one, then offers the menu instead", () => {
     bound = mountBoundEditor();
@@ -69,5 +101,78 @@ describe("toolbar table menu", () => {
     act(() => placeSelection(bound!, 3));
     expect(screen.getByTestId("toolbar-table")).toBeTruthy();
     expect(screen.queryByTestId("toolbar-table-add-row")).toBeNull();
+  });
+
+  it("adds a plain row above a body row", () => {
+    bound = mountBoundEditor();
+    bound.editor.commands.setContent(TABLE_HTML);
+    caretIn(bound, "a");
+    renderToolbar(bound);
+    runFromMenu("toolbar-table-add-row-above");
+    expect(grid(bound)).toEqual([
+      ["th:H1", "th:H2"],
+      ["td:", "td:"],
+      ["td:a", "td:b"],
+    ]);
+  });
+
+  it("above the header row, the new row becomes the only header and the old one a body row", () => {
+    bound = mountBoundEditor();
+    bound.editor.commands.setContent(TABLE_HTML);
+    caretIn(bound, "H1");
+    renderToolbar(bound);
+    runFromMenu("toolbar-table-add-row-above");
+    expect(grid(bound)).toEqual([
+      ["th:", "th:"],
+      ["td:H1", "td:H2"],
+      ["td:a", "td:b"],
+    ]);
+    // The caret stays in its cell, which moved down a row.
+    expect(bound.editor.state.selection.$from.parent.textContent).toBe("H1");
+  });
+
+  it("above the header row, a cell selection becomes a caret in the cell the drag ended in", () => {
+    bound = mountBoundEditor();
+    bound.editor.commands.setContent(TABLE_HTML);
+    caretIn(bound, "H1");
+    const headerCells: number[] = [];
+    bound.editor.state.doc.descendants((node, pos) => {
+      if (node.type.name === "table_header") headerCells.push(pos);
+    });
+    bound.editor.commands.setCellSelection({ anchorCell: headerCells[0]!, headCell: headerCells[1]! });
+    expect(bound.editor.state.selection.constructor.name).toBe("CellSelection");
+    renderToolbar(bound);
+    runFromMenu("toolbar-table-add-row-above");
+    const { selection } = bound.editor.state;
+    expect(selection.empty).toBe(true);
+    expect(selection.$from.parent.type.name).toBe("paragraph");
+    expect(selection.$from.parent.textContent).toBe("H2");
+  });
+
+  it("above the header row of a table with a header column, the column keeps its header", () => {
+    bound = mountBoundEditor();
+    bound.editor.commands.setContent(
+      "<table><tr><th><p>H1</p></th><th><p>H2</p></th></tr><tr><th><p>a</p></th><td><p>b</p></td></tr></table>",
+    );
+    caretIn(bound, "H2");
+    renderToolbar(bound);
+    runFromMenu("toolbar-table-add-row-above");
+    expect(grid(bound)).toEqual([
+      ["th:", "th:"],
+      ["th:H1", "td:H2"],
+      ["th:a", "td:b"],
+    ]);
+  });
+
+  it("adds a column to the left, a header cell in the header row", () => {
+    bound = mountBoundEditor();
+    bound.editor.commands.setContent(TABLE_HTML);
+    caretIn(bound, "b");
+    renderToolbar(bound);
+    runFromMenu("toolbar-table-add-col-left");
+    expect(grid(bound)).toEqual([
+      ["th:H1", "th:", "th:H2"],
+      ["td:a", "td:", "td:b"],
+    ]);
   });
 });

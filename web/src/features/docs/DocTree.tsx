@@ -29,6 +29,10 @@ import { LIMIT_TOAST_KEY, limitErrorText, notifyFailure } from "../../lib/limitE
 import { SidebarVersion } from "../about/SidebarVersion";
 import { FavoritesSection } from "../favorites/FavoritesSection";
 import { useFavorites } from "../favorites/useFavorites";
+import { ClassicSidebarHeader } from "../workspace/ClassicSidebarHeader";
+import { SidebarFooter } from "../workspace/SidebarFooter";
+import { SidebarTabs } from "../workspace/SidebarTabs";
+import { useSidebarLayout } from "../workspace/useSidebarLayout";
 import { WorkspaceHeader } from "../workspace/WorkspaceHeader";
 import { workspaceApi } from "../workspace/workspace.api";
 import { docsApi } from "./docs.api";
@@ -105,6 +109,7 @@ export function DocTree() {
 
   const { workspace } = useEffectiveRole();
   const canEdit = workspace === "owner" || workspace === "editor";
+  const { layout: sidebarLayout } = useSidebarLayout();
   const [pickerOpen, setPickerOpen] = useState(false);
 
   const list = useQuery({
@@ -448,10 +453,11 @@ export function DocTree() {
     favorites,
   };
   const dragged = draggingId === null ? undefined : rows.get(draggingId);
+  const classic = sidebarLayout === "classic";
 
-  return (
-    <div data-testid="doc-tree" className="flex flex-col h-full">
-      <WorkspaceHeader />
+  // Shared by both layouts: favorites, the Documents header and the tree.
+  const treeBody = (
+    <>
       {/* Outside the tree's DndContext: favorites are links, not drag sources. */}
       <FavoritesSection docs={list.data && "ok" in list.data ? list.data.ok : undefined} />
       <div className="px-3 pt-3 pb-1 flex items-center justify-between">
@@ -473,7 +479,8 @@ export function DocTree() {
               )}
             </IconButton>
           )}
-          {canEdit && (
+          {/* The tabs layout has New page in its header. */}
+          {classic && canEdit && (
             <IconButton
               data-testid="new-doc"
               label="New document"
@@ -577,6 +584,24 @@ export function DocTree() {
           </DragOverlay>
         </DndContext>
       )}
+    </>
+  );
+
+  return (
+    <div data-testid="doc-tree" className="flex flex-col h-full">
+      {classic ? (
+        <>
+          <ClassicSidebarHeader />
+          {treeBody}
+        </>
+      ) : (
+        <>
+          <WorkspaceHeader onNewDoc={canEdit ? () => setPickerOpen(true) : undefined} />
+          <SidebarTabs pages={treeBody} />
+        </>
+      )}
+      {/* Outside the tabs: announcements of a move or a duplicate must reach
+          screen readers whichever panel shows. */}
       <div data-testid="tree-live" role="status" aria-live="polite" className="sr-only">
         {announcement}
       </div>
@@ -594,7 +619,7 @@ export function DocTree() {
           onConfirm={(include) => confirmDuplicate(dupAsk, include)}
         />
       )}
-      <SidebarVersion />
+      {classic ? <SidebarVersion /> : <SidebarFooter />}
       {pickerOpen && (
         <NewDocPicker
           onClose={() => setPickerOpen(false)}

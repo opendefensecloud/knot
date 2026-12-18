@@ -18,6 +18,7 @@ pub mod favorites;
 pub mod grants;
 pub mod history;
 pub mod markdown;
+pub mod me_sidebar_layout;
 pub mod notifications;
 pub mod search;
 pub mod shares;
@@ -44,6 +45,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .merge(tasks::router())
         .merge(notifications::router())
         .merge(favorites::router())
+        .merge(me_sidebar_layout::router())
         .merge(export_import::router())
         .merge(whats_new::router())
         // Last layer is outermost: require_session -> scope -> csrf ->

@@ -42,6 +42,9 @@ use crate::http_error::json_err;
 /// decisions outlive the key that made them: a leaked key of a page's owner
 /// could otherwise hand the page to another account, or lift its
 /// restriction, for good. Reading grants and access stays open to keys.
+///
+/// The sidebar layout is a person's UI preference: no script needs it, so
+/// no key may change it.
 pub const SESSION_ONLY: &[(Method, &str)] = &[
     (Method::GET, "/api/auth/api-keys"),
     (Method::POST, "/api/auth/api-keys"),
@@ -54,6 +57,7 @@ pub const SESSION_ONLY: &[(Method, &str)] = &[
     (Method::PUT, "/api/docs/{id}/grants/{principal}"),
     (Method::DELETE, "/api/docs/{id}/grants/{principal}"),
     (Method::PUT, "/api/docs/{id}/restricted"),
+    (Method::PUT, "/api/me/sidebar-layout"),
 ];
 
 /// S10: routes a key with a scope root may not call, whatever the method:
@@ -80,6 +84,8 @@ pub const SUBTREE_DENIED: &[&str] = &[
     // checks no ACL.
     "/api/me/favorites",
     "/api/me/favorites/{doc_id}",
+    // The user's own sidebar layout (SESSION_ONLY anyway).
+    "/api/me/sidebar-layout",
 ];
 
 /// S10: routes open to a subtree key, each with why that is safe. Every
@@ -494,7 +500,7 @@ mod tests {
         }
         // Listing members stays readable to keys (agents look up assignees).
         assert!(!session_only(&Method::GET, "/api/workspace/members"));
-        assert_eq!(SESSION_ONLY.len(), 11);
+        assert_eq!(SESSION_ONLY.len(), 12);
     }
 
     #[test]
@@ -593,7 +599,7 @@ mod tests {
 
     #[test]
     fn subtree_tables_have_their_rows() {
-        assert_eq!(SUBTREE_DENIED.len(), 12);
+        assert_eq!(SUBTREE_DENIED.len(), 13);
         assert!(
             SUBTREE_DENIED
                 .iter()
