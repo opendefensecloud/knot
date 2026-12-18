@@ -8,6 +8,11 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 
 ## [Unreleased]
 
+### Added
+- The table menu adds rows above and columns to the left, not only below
+  and to the right. A row added above the header row becomes the new
+  header, and the old header turns into the first body row, so the table
+  keeps the one header row Markdown allows. (#129)
 ### Fixed
 - Tests clean up after themselves on the dev Postgres. Every test made its
   own `t_*` database and none was ever dropped; 12k of them kept the idle

@@ -15,11 +15,24 @@ import { mergeAttributes, type Editor } from "@tiptap/core";
 // aggregate has no default export, so `import Table from …` fails to compile.
 // TableKit is deliberately not used: it registers camelCase node names.
 import { Table, TableCell, TableHeader, TableRow } from "@tiptap/extension-table";
-import type { DOMOutputSpec } from "@tiptap/pm/model";
-import { Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
+import type { DOMOutputSpec, Node as PMNode } from "@tiptap/pm/model";
+import { Plugin, PluginKey, Selection, TextSelection } from "@tiptap/pm/state";
 
 import { readColumnWeights, resolveShares, sharePercent } from "./columnWidths";
 import { TableColumnView } from "./TableColumnView";
+
+declare module "@tiptap/core" {
+  interface Commands<ReturnType> {
+    knotTable: {
+      /**
+       * Add a row above the caret's row. Above the header row the new row
+       * becomes the header and the old header a body row, so the table keeps
+       * the single header row GFM allows.
+       */
+      addRowAbove: () => ReturnType;
+    };
+  }
+}
 
 const alignAttr = {
   align: {
@@ -67,6 +80,58 @@ export const KnotTable = Table.extend({
       Tab: (props) => (blockTakesTab(this.editor, 1) ? false : (parent.Tab?.(props) ?? false)),
       "Shift-Tab": (props) => (blockTakesTab(this.editor, -1) ? false : (parent["Shift-Tab"]?.(props) ?? false)),
       ArrowDown: () => exitBelowTable(this.editor),
+    };
+  },
+
+  addCommands() {
+    return {
+      ...this.parent?.(),
+      addRowAbove:
+        () =>
+        ({ state, dispatch, commands }) => {
+          const { selection } = state;
+          const $from = selection.$from;
+          let rowDepth = -1;
+          for (let depth = $from.depth; depth > 0; depth -= 1) {
+            if ($from.node(depth).type.spec.tableRole === "row") {
+              rowDepth = depth;
+              break;
+            }
+          }
+          if (rowDepth < 1) return false;
+          const row = $from.node(rowDepth);
+          const table = $from.node(rowDepth - 1);
+          if ($from.index(rowDepth - 1) !== 0 || !isPlainHeaderRow(row)) return commands.addRowBefore();
+
+          const { table_header: header, table_cell: cell, table_row: rowType } = state.schema.nodes;
+          if (!header || !cell || !rowType) return false;
+          // A header column (pasted HTML; GFM has none) keeps its top cell a
+          // header, or the column would get a gap in row two.
+          const headerColumn = table.childCount > 1 && table.child(1).firstChild?.type.spec.tableRole === "header_cell";
+          const newHeader = rowType.create(
+            null,
+            mapChildren(row, (c) => header.createAndFill({ ...c.attrs })!),
+          );
+          const oldAsBody = rowType.create(
+            row.attrs,
+            mapChildren(row, (c, i) => (i === 0 && headerColumn ? c : cell.create({ ...c.attrs }, c.content, c.marks))),
+          );
+          if (dispatch) {
+            const rowPos = $from.before(rowDepth);
+            const tr = state.tr.replaceWith(rowPos, $from.after(rowDepth), [newHeader, oldAsBody]);
+            // The selection stays on its text, now one row down: both rows of
+            // cells have the same sizes, so every position in the old row
+            // moves by the new row's size. A cell selection lands as a caret
+            // in its head cell, where the drag ended.
+            const shift = newHeader.nodeSize;
+            const next =
+              selection instanceof TextSelection
+                ? TextSelection.create(tr.doc, selection.anchor + shift, selection.head + shift)
+                : Selection.near(tr.doc.resolve($from.pos + shift));
+            dispatch(tr.setSelection(next).scrollIntoView());
+          }
+          return true;
+        },
     };
   },
 
@@ -131,6 +196,25 @@ export const KnotTableHeader = TableHeader.extend({
     };
   },
 });
+
+/**
+ * A header row whose cells all span one row. A cell reaching down into the
+ * body (HTML pasted from elsewhere; GFM has none) can't simply turn into a
+ * body cell, so such a row takes prosemirror-tables' own addRowBefore.
+ */
+function isPlainHeaderRow(row: PMNode): boolean {
+  let plain = row.childCount > 0;
+  row.forEach((c) => {
+    if (c.type.spec.tableRole !== "header_cell" || (c.attrs.rowspan ?? 1) !== 1) plain = false;
+  });
+  return plain;
+}
+
+function mapChildren(node: PMNode, f: (child: PMNode, index: number) => PMNode): PMNode[] {
+  const out: PMNode[] = [];
+  node.forEach((child, _offset, index) => out.push(f(child, index)));
+  return out;
+}
 
 /**
  * Whether Tab (`dir` 1) or Shift-Tab (-1) belongs to the block the caret is
