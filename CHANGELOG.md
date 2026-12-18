@@ -8,6 +8,14 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 
 ## [Unreleased]
 
+### Fixed
+- Tables of contents list at most 5,000 entries and write at most 1 MiB
+  per page together, on public share pages and in DOCX and ODT exports,
+  counting each entry as written (escaped, and on share pages with its
+  link). A page with many boxes and many or very long headings could
+  otherwise make share pages and exports very large; a box that reaches
+  the limit lists the headings that fit and then "Too many headings to
+  list". (#116)
 ### Added
 - A new sidebar to try. Its page tree starts higher: at the top are knot's
   name with Search (⌘K) and New page, then three tabs: Pages (favorites,
