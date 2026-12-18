@@ -35,7 +35,7 @@ describe("EditorToolbar suggest button", () => {
     let btn = screen.getByTestId("toolbar-suggest");
     expect(btn).toBeDisabled();
     expect(btn).toHaveAttribute("aria-label", "Suggest an insertion");
-    expect(btn).toHaveAttribute("title", "Suggest an insertion");
+    expect(btn).toHaveAttribute("data-tooltip", "Suggest an insertion");
     cleanup();
     bound?.destroy();
 
@@ -44,7 +44,7 @@ describe("EditorToolbar suggest button", () => {
     act(() => placeSelection(bound!, 1));
     btn = screen.getByTestId("toolbar-suggest");
     expect(btn).toBeDisabled();
-    expect(btn).toHaveAttribute("title", SCOPE_TOOLTIP.empty_block);
+    expect(btn).toHaveAttribute("data-tooltip", SCOPE_TOOLTIP.empty_block);
     expect(btn).toHaveAttribute("aria-label", "Suggest an insertion");
 
     // A selection across blocks: disabled, with that reason.
@@ -53,12 +53,12 @@ describe("EditorToolbar suggest button", () => {
       placeSelection(bound!, 3, 10);
     });
     expect(btn).toBeDisabled();
-    expect(btn).toHaveAttribute("title", SCOPE_TOOLTIP.cross_block);
+    expect(btn).toHaveAttribute("data-tooltip", SCOPE_TOOLTIP.cross_block);
 
     // A non-empty selection is a replace, which the float covers.
     act(() => placeSelection(bound!, 2, 4));
     expect(btn).toBeDisabled();
-    expect(btn).toHaveAttribute("title", "Suggest an insertion");
+    expect(btn).toHaveAttribute("data-tooltip", "Suggest an insertion");
   });
 
   it("toolbar_suggest_calls_onSuggest", () => {
@@ -67,7 +67,7 @@ describe("EditorToolbar suggest button", () => {
     act(() => placeSelection(bound!, 3));
     const btn = screen.getByTestId("toolbar-suggest");
     expect(btn).toBeEnabled();
-    expect(btn).toHaveAttribute("title", "Suggest an insertion");
+    expect(btn).toHaveAttribute("data-tooltip", "Suggest an insertion");
     fireEvent.click(btn);
     expect(onSuggest).toHaveBeenCalledTimes(1);
   });

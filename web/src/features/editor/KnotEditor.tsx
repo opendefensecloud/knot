@@ -745,7 +745,8 @@ function EditorBody({
               data-testid="suggest-change-float"
               onClick={startSuggestion}
               disabled={!selectionScope?.ok}
-              title={selectionScope && !selectionScope.ok ? SCOPE_TOOLTIP[selectionScope.reason] : undefined}
+              data-tooltip={selectionScope && !selectionScope.ok ? SCOPE_TOOLTIP[selectionScope.reason] : undefined}
+              aria-description={selectionScope && !selectionScope.ok ? SCOPE_TOOLTIP[selectionScope.reason] : undefined}
               className="bg-surface text-fg border border-border rounded px-2 py-0.5 text-[12px] font-medium cursor-pointer shadow-md hover:bg-muted transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               Suggest change
@@ -798,7 +799,8 @@ function PresenceBar({ presence }: { presence: Peer[] }) {
         {visible.map((p, i) => (
           <span
             key={i}
-            title={p.name}
+            data-tooltip={p.name}
+            role="img"
             aria-label={p.name}
             className="inline-flex items-center justify-center h-7 w-7 rounded-full text-white text-[12px] font-semibold ring-2 ring-bg shadow-sm select-none"
             style={{ background: p.color }}
@@ -808,7 +810,9 @@ function PresenceBar({ presence }: { presence: Peer[] }) {
         ))}
         {overflow > 0 && (
           <span
-            title={`${overflow} more`}
+            data-tooltip={`${overflow} more`}
+            role="img"
+            aria-label={`${overflow} more`}
             className="inline-flex items-center justify-center h-7 min-w-7 px-1.5 rounded-full bg-muted text-fg-muted text-[11px] font-semibold ring-2 ring-bg shadow-sm"
           >
             +{overflow}

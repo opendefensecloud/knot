@@ -73,15 +73,14 @@ export function CopyLinkButton({ docId, archived }: { docId: string; archived: b
         type="button"
         data-testid="copy-link"
         aria-label="Copy link"
-        title="Copy a short link to this page"
+        data-tooltip="Copy a short link to this page"
         disabled={busy}
         onClick={() => {
           void onClick();
         }}
-        className="inline-flex items-center gap-1.5 h-9 px-3 rounded text-[13px] font-medium text-fg-muted hover:text-fg hover:bg-muted transition-colors ease-swift duration-150 disabled:opacity-60"
+        className="inline-flex items-center justify-center rounded h-9 w-9 transition-colors ease-swift duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent text-fg-muted hover:text-fg hover:bg-muted disabled:opacity-60"
       >
         <LinkIcon size={16} aria-hidden />
-        <span>Copy link</span>
       </button>
       {fallback && (
         <span className="absolute top-full right-0 mt-1 z-20 w-72 bg-surface border border-border rounded shadow-sm p-2">

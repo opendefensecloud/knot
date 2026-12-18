@@ -27,8 +27,9 @@ export const AUDIT_SECTION_HEADING_CLASS = "text-sm font-semibold uppercase trac
 /** "2h ago", with the exact time on hover and for assistive tech. */
 export function RelativeTime({ iso }: { iso: string }) {
   return (
-    <time dateTime={iso} title={new Date(iso).toLocaleString()}>
+    <time dateTime={iso} data-tooltip={new Date(iso).toLocaleString()}>
       {relTime(iso)}
+      <span className="sr-only">, {new Date(iso).toLocaleString()}</span>
     </time>
   );
 }

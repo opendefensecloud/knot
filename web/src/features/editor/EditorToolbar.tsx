@@ -57,8 +57,9 @@ function Btn({ testId, label, title, active, disabled, onClick, children }: Tool
     <button
       type="button"
       data-testid={testId}
-      title={title ?? label}
+      data-tooltip={title ?? label}
       aria-label={label}
+      aria-description={title && title !== label ? title : undefined}
       aria-pressed={active}
       disabled={disabled}
       onClick={onClick}

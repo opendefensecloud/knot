@@ -7,6 +7,7 @@ import { RouterProvider } from "react-router-dom";
 
 import { SessionProvider } from "./auth/SessionContext";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import { TooltipLayer } from "./components/ui/Tooltip";
 import { queryClient } from "./lib/queryClient";
 import { router } from "./routes";
 import { watchSkinEnvironment } from "./stores/skinWatcher";
@@ -40,6 +41,7 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
       <QueryClientProvider client={queryClient}>
         <SessionProvider>
           <RouterProvider router={router} />
+          <TooltipLayer />
         </SessionProvider>
       </QueryClientProvider>
     </ErrorBoundary>
