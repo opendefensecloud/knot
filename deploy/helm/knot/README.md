@@ -674,6 +674,23 @@ DELETE FROM _sqlx_migrations WHERE version IN (20261115120000, 20261115120001);
 
 then roll back, and tell the owners of the deleted keys to mint new ones. After a rollback every browser runs 0.10.0, which removes table of contents boxes from each page it opens; callout boxes keep their text, but one edited under 0.10.0 becomes a plain quote.
 
+### Upgrading from 0.11.0, 0.12.0 or 0.12.1
+
+Upgrade to 0.13.0 from 0.11.0, 0.12.0 or 0.12.1; coming from an older release, upgrade to 0.11.0 first (see [Upgrading from 0.10.0](#upgrading-from-0100)). The `pre-upgrade` Job applies one migration, while the old pods keep serving: `20261217120000_user_sidebar_layout` adds the nullable column `users.sidebar_layout`, where each person's choice of sidebar is stored. It copies or rewrites nothing.
+
+It needs an `ACCESS EXCLUSIVE` lock on `users`, so every read and write of that table pauses for those moments, sign-ins and edit saves included. It takes the lock through `knot_lock_tables`, in attempts 0.5 s apart that each wait at most 100 ms, and commits at once. It gives up after 45 s rather than queueing everyone behind a long transaction, so don't upgrade while `pg_dump` or another long transaction runs on the database. Pass `helm upgrade --timeout` of at least 3 minutes plus the time your rollout usually takes.
+
+If the upgrade halts, `SELECT version FROM _sqlx_migrations WHERE version = 20261217120000` tells whether the migration committed. No row: nothing was applied and the old release keeps working; re-run the upgrade once the long transaction has finished. One row: re-run the upgrade now, since old pods that restart crash-loop on a database with a migration they don't know.
+
+**Rolling back** needs no database restore. In one transaction run:
+
+```sql
+ALTER TABLE users DROP COLUMN sidebar_layout;
+DELETE FROM _sqlx_migrations WHERE version = 20261217120000;
+```
+
+then roll back. Everyone is back on the classic sidebar, and their choice is lost.
+
 ## Operational notes
 
 - **Healthchecks** — readiness `/api/readyz`, liveness `/api/healthz`. Disable with `probes.enabled=false` if you want to debug a wedged pod.

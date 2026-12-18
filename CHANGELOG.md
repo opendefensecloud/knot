@@ -8,33 +8,15 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 
 ## [Unreleased]
 
-### Changed
-- Hints on buttons and other elements show after a quarter second instead
-  of the browser's second or so, and moving along a toolbar swaps them at
-  once. They also show when the keyboard moves focus onto the element, and
-  never for touch. "Copy link" and "Share" in the page header are now icons
-  with a hint, like the buttons next to them. (#130)
-### Added
-- The table menu adds rows above and columns to the left, not only below
-  and to the right. A row added above the header row becomes the new
-  header, and the old header turns into the first body row, so the table
-  keeps the one header row Markdown allows. (#129)
-### Fixed
-- Tests clean up after themselves on the dev Postgres. Every test made its
-  own `t_*` database and none was ever dropped; 12k of them kept the idle
-  container at ~45 % CPU (the autovacuum launcher visits each one in turn)
-  and took 115 GB of disk. Creating a test database now drops the ones
-  older than an hour first, and all with the old name (`t_<uuid>`) that
-  no one is connected to. The first test run after pulling clears the
-  backlog once, which can take a few minutes; `make db.cleanup` does the
-  same up front. (#119)
-- Tables of contents list at most 5,000 entries and write at most 1 MiB
-  per page together, on public share pages and in DOCX and ODT exports,
-  counting each entry as written (escaped, and on share pages with its
-  link). A page with many boxes and many or very long headings could
-  otherwise make share pages and exports very large; a box that reaches
-  the limit lists the headings that fit and then "Too many headings to
-  list". (#116)
+## [0.13.0] - 2026-12-18
+
+A web app release: a new sidebar with Pages, Inbox and Tasks tabs that
+each person can choose, table rows above and columns to the left, and
+quicker hints on buttons.
+One short database migration runs on upgrade. Read Upgrading from 0.11.0,
+0.12.0 or 0.12.1 in the chart README first, and don't upgrade while a
+database backup runs. People see the new features once they reload.
+
 ### Added
 - A new sidebar to try. Its page tree starts higher: at the top are knot's
   name with Search (⌘K) and New page, then three tabs: Pages (favorites,
@@ -45,7 +27,35 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
   to your name and the version. The classic sidebar stays the default: a
   card offers the new one once, and Settings → Appearance → Sidebar switches
   either way. The choice is stored with your account, so it follows you to
-  every device. One small database migration (#131).
+  every device. (#131)
+- The table menu adds rows above and columns to the left, not only below
+  and to the right. A row added above the header row becomes the new
+  header, and the old header turns into the first body row, so the table
+  keeps the one header row Markdown allows. (#129)
+
+### Changed
+- Hints on buttons and other elements show after a quarter second instead
+  of the browser's second or so, and moving along a toolbar swaps them at
+  once. They also show when the keyboard moves focus onto the element, and
+  never for touch. "Copy link" and "Share" in the page header are now icons
+  with a hint, like the buttons next to them. (#130)
+
+### Fixed
+- Tables of contents list at most 5,000 entries and write at most 1 MiB
+  per page together, on public share pages and in DOCX and ODT exports,
+  counting each entry as written (escaped, and on share pages with its
+  link). A page with many boxes and many or very long headings could
+  otherwise make share pages and exports very large; a box that reaches
+  the limit lists the headings that fit and then "Too many headings to
+  list". (#116)
+- Tests clean up after themselves on the dev Postgres. Every test made its
+  own `t_*` database and none was ever dropped; 12k of them kept the idle
+  container at ~45 % CPU (the autovacuum launcher visits each one in turn)
+  and took 115 GB of disk. Creating a test database now drops the ones
+  older than an hour first, and all with the old name (`t_<uuid>`) that
+  no one is connected to. The first test run after pulling clears the
+  backlog once, which can take a few minutes; `make db.cleanup` does the
+  same up front. (#119)
 
 ## [0.12.1] - 2026-12-10
 
@@ -2166,7 +2176,8 @@ First tagged release. Feature-complete for single-workspace teams.
 - Helm chart with migrate hook, NetworkPolicy, ServiceMonitor, PrometheusRule,
   and multi-arch (amd64 + arm64) scratch image.
 
-[Unreleased]: https://github.com/opendefensecloud/knot/compare/v0.12.1...HEAD
+[Unreleased]: https://github.com/opendefensecloud/knot/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/opendefensecloud/knot/compare/v0.12.1...v0.13.0
 [0.12.1]: https://github.com/opendefensecloud/knot/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/opendefensecloud/knot/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/opendefensecloud/knot/compare/v0.10.0...v0.11.0
