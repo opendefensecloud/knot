@@ -40,6 +40,9 @@ struct SessionResponse {
     auth_kind: &'static str,
     /// Upper bound for API key TTL in days; `null` means unlimited allowed.
     max_api_key_ttl_days: Option<i64>,
+    /// "classic" | "tabs", or `null` while the user has not chosen yet (the
+    /// web then shows the classic sidebar and offers the new one once).
+    sidebar_layout: Option<String>,
 }
 
 /// A fixed Argon2 hash so login runs the (expensive) verify even when the user
@@ -210,6 +213,7 @@ async fn session(State(state): State<AppState>, req: Request<Body>) -> Response 
         display_name: user.display_name,
         workspace_id: ctx.workspace_id.to_string(),
         role: ctx.role.as_str().into(),
+        sidebar_layout: user.sidebar_layout,
     })
     .into_response()
 }

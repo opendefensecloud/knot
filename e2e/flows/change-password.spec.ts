@@ -1,6 +1,10 @@
 import { expect, test } from "@playwright/test";
 
+import { answerLayoutCard } from "../support/layoutCard";
 import { reset } from "../support/reset";
+
+// New users get the one-time sidebar card; this spec keeps the classic sidebar.
+test.beforeEach(async ({ page }) => answerLayoutCard(page));
 
 test.beforeAll(reset);
 

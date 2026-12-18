@@ -18,6 +18,10 @@ const SessionSchema = v.object({
   ...BaseSessionSchema.entries,
   auth_kind: v.fallback(v.picklist(["local", "oidc", "bot"]), "local"),
   max_api_key_ttl_days: v.fallback(v.nullable(v.number()), null),
+  // The sidebar layout on the account: null = not chosen yet (classic, and
+  // the one-time offer of the new one). Missing or unknown (an older server,
+  // a layout this build doesn't know) stays undefined: classic, no offer.
+  sidebar_layout: v.fallback(v.optional(v.nullable(v.picklist(["classic", "tabs"]))), undefined),
 });
 export type Session = v.InferOutput<typeof SessionSchema>;
 

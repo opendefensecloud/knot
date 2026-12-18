@@ -1,6 +1,10 @@
 import { expect, test } from "@playwright/test";
 
+import { answerLayoutCard, answerLayoutCardIn } from "../support/layoutCard";
 import { reset } from "../support/reset";
+
+// New users get the one-time sidebar card; this spec keeps the classic sidebar.
+test.beforeEach(async ({ page }) => answerLayoutCard(page));
 
 test.beforeAll(reset);
 // The second test signs in as the owner the first one sets up.
@@ -48,6 +52,7 @@ test("Dex round-trip lands a session", async ({ page }) => {
 test("a signed-out colleague following a page link lands on that page after SSO", async ({ browser }) => {
   // The owner (password login) creates a page and copies its link.
   const ownerCtx = await browser.newContext();
+  answerLayoutCardIn(ownerCtx);
   const owner = await ownerCtx.newPage();
   await owner.goto("/login");
   await owner.getByTestId("login-email").fill("owner@example.com");
@@ -74,6 +79,7 @@ test("a signed-out colleague following a page link lands on that page after SSO"
 
   // A colleague without a session opens the link and signs in with SSO.
   const colleagueCtx = await browser.newContext();
+  answerLayoutCardIn(colleagueCtx);
   const colleague = await colleagueCtx.newPage();
   await colleague.goto(docPath);
   await colleague.waitForURL(/\/login/);
