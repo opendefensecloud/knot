@@ -18,6 +18,9 @@ pub struct User {
     pub oidc_issuer: Option<String>,
     pub created_at: DateTime<Utc>,
     pub kind: UserKind,
+    /// `users.sidebar_layout`: `"classic"`, `"tabs"`, or `None` while the
+    /// user has not chosen yet.
+    pub sidebar_layout: Option<String>,
 }
 
 /// `users.kind`. A bot has no password and no OIDC identity (DB CHECK
@@ -111,6 +114,11 @@ pub trait UserStore: Send + Sync + 'static {
         current: Option<&str>,
         version: &str,
     ) -> Result<bool, UserStoreError>;
+
+    /// Stores the user's sidebar layout and returns whether a row changed
+    /// (false for an unknown user). The database CHECK refuses anything but
+    /// `"classic"` and `"tabs"`; callers validate first for a clean 400.
+    async fn set_sidebar_layout(&self, id: Uuid, layout: &str) -> Result<bool, UserStoreError>;
 }
 
 #[derive(Clone)]
@@ -133,6 +141,7 @@ type UserRow = (
     Option<String>,
     DateTime<Utc>,
     String,
+    Option<String>,
 );
 
 /// An unexpected `kind` is an error, never a silent `Human`.
@@ -147,6 +156,7 @@ fn user_from_row(r: UserRow) -> Result<User, UserStoreError> {
         oidc_issuer: r.5,
         created_at: r.6,
         kind,
+        sidebar_layout: r.8,
     })
 }
 
@@ -172,8 +182,7 @@ fn map_user_violation(e: sqlx::Error) -> UserStoreError {
 /// Shared SELECT column list. As with `doc_store::COLS`, this constant is the
 /// only value interpolated into the query strings that `AssertSqlSafe` wraps;
 /// all caller-supplied values stay `$N` binds.
-const SELECT_USER_COLS: &str =
-    "id, email::text, display_name, password_hash, oidc_subject, oidc_issuer, created_at, kind";
+const SELECT_USER_COLS: &str = "id, email::text, display_name, password_hash, oidc_subject, oidc_issuer, created_at, kind, sidebar_layout";
 
 #[async_trait]
 impl UserStore for PgUserStore {
@@ -335,6 +344,15 @@ impl UserStore for PgUserStore {
         .bind(version)
         .execute(&self.pool)
         .await?;
+        Ok(r.rows_affected() == 1)
+    }
+
+    async fn set_sidebar_layout(&self, id: Uuid, layout: &str) -> Result<bool, UserStoreError> {
+        let r = sqlx::query("UPDATE users SET sidebar_layout = $2 WHERE id = $1")
+            .bind(id)
+            .bind(layout)
+            .execute(&self.pool)
+            .await?;
         Ok(r.rows_affected() == 1)
     }
 }

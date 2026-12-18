@@ -15,6 +15,7 @@ import {
   type Page,
 } from "@playwright/test";
 
+import { answerLayoutCardIn } from "../support/layoutCard";
 import { reset } from "../support/reset";
 
 const SERVER = "http://localhost:3000";
@@ -31,6 +32,7 @@ let page: Page;
 async function newOwnerPage(browser: Browser): Promise<void> {
   // A context of our own, outlives single tests; it records nothing.
   ctx = await browser.newContext({ baseURL: "http://localhost:5173" });
+  answerLayoutCardIn(ctx);
   page = await ctx.newPage();
   await page.goto("/setup");
   await page.getByTestId("setup-email").fill(OWNER_EMAIL);
