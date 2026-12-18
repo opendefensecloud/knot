@@ -16,6 +16,17 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
   otherwise make share pages and exports very large; a box that reaches
   the limit lists the headings that fit and then "Too many headings to
   list". (#116)
+### Added
+- A new sidebar to try. Its page tree starts higher: at the top are knot's
+  name with Search (⌘K) and New page, then three tabs: Pages (favorites,
+  documents, shared with you), Inbox (the latest notifications, no longer a
+  popup) and Tasks (your open tasks, to tick off or open). It remembers the
+  open tab; opening a page from Inbox or Tasks switches back to Pages.
+  Templates, Archive, Members and Settings sit as icons in the footer, next
+  to your name and the version. The classic sidebar stays the default: a
+  card offers the new one once, and Settings → Appearance → Sidebar switches
+  either way. The choice is stored with your account, so it follows you to
+  every device. One small database migration (#131).
 
 ## [0.12.1] - 2026-12-10
 

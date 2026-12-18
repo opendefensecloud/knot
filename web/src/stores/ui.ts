@@ -42,6 +42,9 @@ export type PendingAnchor = {
 
 /** The comment sidebar's two tabs. */
 export type SidebarTab = "comments" | "suggestions";
+/** The left (navigation) sidebar's tabs. */
+export type NavTab = "pages" | "inbox" | "tasks";
+const NAV_TABS: readonly NavTab[] = ["pages", "inbox", "tasks"];
 
 /** The selection a suggestion composer is open for: the anchors as encoded
  *  when "Suggest change" was clicked, and the text they held then. */
@@ -85,6 +88,9 @@ export function effectiveSidebarWidth(pref: number, viewportWidth: number): numb
 }
 
 type UiState = {
+  /** The navigation sidebar's open tab, remembered per browser. */
+  navTab: NavTab;
+  setNavTab: (tab: NavTab) => void;
   sidebarOpen: boolean;
   toggleSidebar: () => void;
   toasts: Toast[];
@@ -231,6 +237,16 @@ export function readInitialSidebarWidth(): number {
   }
 }
 
+/** The navigation sidebar's last tab; Pages when none or an unknown one is stored. */
+export function readInitialNavTab(): NavTab {
+  try {
+    const raw = localStorage.getItem("knot.navTab");
+    return NAV_TABS.find((t) => t === raw) ?? "pages";
+  } catch {
+    return "pages";
+  }
+}
+
 /** Writes the width the sidebar renders at to --knot-sidebar-w on <html>,
  *  where AppShell's grid and layout.css's comment-rail gate both read it.
  *  Exported for main.tsx (before first paint), AppShell (on mount, window
@@ -298,6 +314,15 @@ const initialSkin = currentSkin(initialSkinPrefs);
 const LEFT_SUGGESTIONS = { pendingSuggestion: null, activeSuggestionId: null, suggestionLink: null } as const;
 
 export const useUi = create<UiState>((set, get) => ({
+  navTab: readInitialNavTab(),
+  setNavTab: (tab) => {
+    try {
+      localStorage.setItem("knot.navTab", tab);
+    } catch {
+      /* storage unavailable — the tab still switches for this session */
+    }
+    set({ navTab: tab });
+  },
   sidebarOpen: true,
   toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
   toasts: [],

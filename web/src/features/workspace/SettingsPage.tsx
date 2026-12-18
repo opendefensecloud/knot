@@ -14,6 +14,7 @@ import { readApiError } from "../../lib/api";
 import { readCookie } from "../../lib/csrf";
 import { limitErrorText, notifyFailure } from "../../lib/limitErrors";
 import { downloadFile } from "../export/downloadFile";
+import { SidebarLayoutPicker } from "./SidebarLayoutPicker";
 import { SkinPicker } from "./SkinPicker";
 import { workspaceApi } from "./workspace.api";
 
@@ -131,6 +132,9 @@ export default function SettingsPage() {
         <section data-testid="appearance" className="bg-surface border border-border rounded-lg px-5 py-4">
           <h2 className="text-[13px] font-semibold uppercase tracking-wider text-fg-muted mb-3">Appearance</h2>
           <SkinPicker />
+          <div className="mt-4 pt-4 border-t border-border">
+            <SidebarLayoutPicker />
+          </div>
           <div className="flex items-center justify-between gap-3 mt-4 pt-4 border-t border-border">
             <div>
               <p className="text-sm text-fg m-0">Document width</p>

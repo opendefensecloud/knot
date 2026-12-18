@@ -1,6 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import { answerLayoutCard } from "../support/layoutCard";
 import { reset } from "../support/reset";
+
+// New users get the one-time sidebar card; this spec keeps the classic sidebar.
+test.beforeEach(async ({ page }) => answerLayoutCard(page));
 
 const EMAIL = "o@e.com";
 const PASSWORD = "owner-hunter22";
