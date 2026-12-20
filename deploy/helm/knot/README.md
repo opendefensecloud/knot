@@ -72,6 +72,14 @@ oidc:
 
 > When `existingSecretName` is set the chart will **not** render its own Secret — you take full responsibility for providing all required `KNOT_*` keys.
 
+## Change event hook
+
+`changeEventHook.url` (a `ws://` or `wss://` receiver) makes every pod stream
+page changes to that receiver; `changeEventHook.tokenSecretName` and
+`tokenSecretKey` name a Secret holding an optional bearer token. See
+[docs/change-event-hook.md](../../../docs/change-event-hook.md). The receiver
+must accept one connection per replica, plus the surge during rollouts.
+
 ## OIDC
 
 > **First run:** knot needs a workspace before anyone can log in. Bootstrap one
@@ -640,6 +648,48 @@ If the upgrade halts, `SELECT version FROM _sqlx_migrations WHERE version = 2026
 **Snapshot cleanup.** The hourly cleanup now keeps, per page, the 3 newest snapshots, the newest one boot trusts, and the snapshots page history has still to check (those of up to 32 unchecked points, plus every unchecked snapshot written before the page's rebuild). Pages not yet rebuilt keep the old rule (the 5 newest and one a day for 30 days), so `doc_snapshots` shrinks as the rebuild progresses.
 
 **Pages without a restore in the drawer.** Restore from the drawer needs a timeline entry, so these pages offer none: pages whose history was given up (a page given up at its first build offers only its versions from before 0.9.9), pages still being rebuilt, pages whose every editing session is over the version limit (40/41 of `replayMaxBytes`; see **Version views**), and every page while all replicas run `history.workers: 0` (which also keeps every version refused as being rebuilt). The operator's workaround is the restore by snapshot, which stays in 0.10.0: `POST /api/docs/{id}/history/{seq}/restore` (Editor+ on the page; with an API key, also the `update` scope). No endpoint lists snapshot seqs any more; read them from the database with `SELECT snapshot_seq, created_at, pending_revs IS NOT NULL AS written_since_upgrade FROM doc_snapshots WHERE doc_id = '<page id>' ORDER BY snapshot_seq DESC`. Prefer a snapshot written since the upgrade (`written_since_upgrade` true): the restore takes a snapshot's bytes as stored, through the Markdown round trip as in 0.9.14, and an older one can hold misplaced text on a page that lost an edit. Pages not yet rebuilt keep the old cleanup's snapshots to choose from; rebuilt pages keep only those listed under **Snapshot cleanup**. Two more kinds of page offer only Restore as new page: pages whose live state and version together exceed the revert limit (about 3.14 MiB at the default; see **Version views**), where Restore here answers "This page is too large to restore here", and pages stored nested deeper than the editor's limit before that limit existed, where Restore here answers "Restore failed". Neither needs anything set or a migration.
+
+### Upgrading from 0.10.0
+
+Upgrade to 0.11.0 from 0.10.0; coming from an older release, upgrade to 0.10.0 first (see [Upgrading from 0.9.14](#upgrading-from-0914)). The `pre-upgrade` Job applies two migrations, while 0.10.0 pods keep serving, for API keys limited to one page and its subpages. Neither copies or rewrites anything.
+
+- `20261115120000_api_keys_root_doc` adds the nullable column `api_keys.root_doc_id`, a partial index on it, and a trigger that keeps a key's root page in the key's workspace and never lets it change. It needs an `ACCESS EXCLUSIVE` lock on `api_keys`: requests made with an API key, and the API key settings, pause for that moment. Adding the column changes the catalog only, with no scan or rewrite.
+- `20261115120001_api_keys_root_doc_fk` adds the foreign key from `api_keys.root_doc_id` to `documents` (`ON DELETE CASCADE`: purging a key's root page deletes the key). It needs a `SHARE ROW EXCLUSIVE` lock on `documents` and `api_keys`: page writes (creating, renaming, moving, archiving or purging pages, among others) and key changes pause until it commits; edit saves, sign-ins and page loads go on. Its check scans only `api_keys`, where every root is still NULL.
+
+Both take their locks through `knot_lock_tables`, in attempts 0.5 s apart that each wait at most 100 ms, and commit at once. Each gives up after 45 s rather than queueing writes behind a long transaction, so don't upgrade while `pg_dump` or another long transaction runs on the database. Pass `helm upgrade --timeout` of at least 3 minutes plus the time your rollout usually takes.
+
+If the upgrade halts, `SELECT version FROM _sqlx_migrations WHERE version IN (20261115120000, 20261115120001)` tells which migrations committed. No row: nothing was applied and 0.10.0 keeps working; re-run the upgrade once the long transaction has finished. Any row: re-run the upgrade now, since 0.10.0 pods that restart crash-loop on a database with a migration they don't know.
+
+**Tell people to reload after the rollout.** A browser tab left open from before the upgrade does not know the new table of contents block, and removes it from a shared page as soon as it opens that page, for everyone. The box can be inserted again; nothing else on the page is affected.
+
+**Rolling back to 0.10.0** needs no database restore, but delete the keys limited to a page first: without the column, 0.10.0 would treat each of them as a key for the whole workspace. In one transaction run:
+
+```sql
+DELETE FROM api_keys WHERE root_doc_id IS NOT NULL;
+DROP TRIGGER api_keys_root_doc_guard ON api_keys;
+DROP FUNCTION api_keys_root_doc_guard();
+ALTER TABLE api_keys DROP COLUMN root_doc_id;
+DELETE FROM _sqlx_migrations WHERE version IN (20261115120000, 20261115120001);
+```
+
+then roll back, and tell the owners of the deleted keys to mint new ones. After a rollback every browser runs 0.10.0, which removes table of contents boxes from each page it opens; callout boxes keep their text, but one edited under 0.10.0 becomes a plain quote.
+
+### Upgrading from 0.11.0, 0.12.0 or 0.12.1
+
+Upgrade to 0.13.0 from 0.11.0, 0.12.0 or 0.12.1; coming from an older release, upgrade to 0.11.0 first (see [Upgrading from 0.10.0](#upgrading-from-0100)). The `pre-upgrade` Job applies one migration, while the old pods keep serving: `20261217120000_user_sidebar_layout` adds the nullable column `users.sidebar_layout`, where each person's choice of sidebar is stored. It copies or rewrites nothing.
+
+It needs an `ACCESS EXCLUSIVE` lock on `users`, so every read and write of that table pauses for those moments, sign-ins and edit saves included. It takes the lock through `knot_lock_tables`, in attempts 0.5 s apart that each wait at most 100 ms, and commits at once. It gives up after 45 s rather than queueing everyone behind a long transaction, so don't upgrade while `pg_dump` or another long transaction runs on the database. Pass `helm upgrade --timeout` of at least 3 minutes plus the time your rollout usually takes.
+
+If the upgrade halts, `SELECT version FROM _sqlx_migrations WHERE version = 20261217120000` tells whether the migration committed. No row: nothing was applied and the old release keeps working; re-run the upgrade once the long transaction has finished. One row: re-run the upgrade now, since old pods that restart crash-loop on a database with a migration they don't know.
+
+**Rolling back** needs no database restore. In one transaction run:
+
+```sql
+ALTER TABLE users DROP COLUMN sidebar_layout;
+DELETE FROM _sqlx_migrations WHERE version = 20261217120000;
+```
+
+then roll back. Everyone is back on the classic sidebar, and their choice is lost.
 
 ## Operational notes
 

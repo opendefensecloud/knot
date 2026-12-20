@@ -203,3 +203,27 @@ async fn last_seen_version_of_unknown_user_is_none() {
     assert_eq!(s.last_seen_version(ghost).await.unwrap(), None);
     assert!(!s.set_last_seen_version(ghost, None, "0.8.1").await.unwrap());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sidebar_layout_starts_null_and_is_settable() {
+    let s = fresh_store().await;
+    let u = s.create_local("a@x.test", "A", "$h$").await.unwrap();
+    // Nobody has chosen yet: the web shows the classic sidebar and the hint.
+    let found = s.find_by_id(u.id).await.unwrap().unwrap();
+    assert_eq!(found.sidebar_layout, None);
+
+    assert!(s.set_sidebar_layout(u.id, "tabs").await.unwrap());
+    let found = s.find_by_id(u.id).await.unwrap().unwrap();
+    assert_eq!(found.sidebar_layout.as_deref(), Some("tabs"));
+
+    // The database refuses anything but the known layouts.
+    assert!(s.set_sidebar_layout(u.id, "bogus").await.is_err());
+    let found = s.find_by_id(u.id).await.unwrap().unwrap();
+    assert_eq!(found.sidebar_layout.as_deref(), Some("tabs"));
+
+    assert!(
+        !s.set_sidebar_layout(uuid::Uuid::new_v4(), "classic")
+            .await
+            .unwrap()
+    );
+}

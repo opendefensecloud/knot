@@ -14,6 +14,7 @@ import { AppShell } from "./AppShell";
 vi.mock("../features/docs/DocTree", () => ({ DocTree: () => null }));
 vi.mock("./CommandPalette", () => ({ CommandPalette: () => null }));
 vi.mock("../features/about/WhatsNewCard", () => ({ WhatsNewCard: () => null }));
+vi.mock("../features/workspace/SidebarLayoutCard", () => ({ SidebarLayoutCard: () => null }));
 
 const realWidth = window.innerWidth;
 

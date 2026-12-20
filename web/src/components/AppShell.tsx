@@ -4,6 +4,7 @@ import { Outlet } from "react-router-dom";
 
 import { WhatsNewCard } from "../features/about/WhatsNewCard";
 import { DocTree } from "../features/docs/DocTree";
+import { SidebarLayoutCard } from "../features/workspace/SidebarLayoutCard";
 import { useViewport } from "../hooks/useViewport";
 import { parseSidebarWidth, stampSidebarWidth, useUi } from "../stores/ui";
 
@@ -143,6 +144,7 @@ export function AppShell() {
         <Outlet />
       </main>
       <WhatsNewCard />
+      <SidebarLayoutCard />
       <Toast />
       <CommandPalette />
     </div>

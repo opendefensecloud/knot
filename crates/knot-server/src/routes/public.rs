@@ -118,18 +118,251 @@ async fn public_doc(State(state): State<AppState>, Path(token): Path<String>) ->
         .unwrap()
 }
 
+/// The classes of a table of contents entry, by its level below the
+/// shallowest heading shown (deeper ones stay at 4).
+const TOC_LEVEL_CLASSES: [&str; 5] = [
+    "knot-box__l0",
+    "knot-box__l1",
+    "knot-box__l2",
+    "knot-box__l3",
+    "knot-box__l4",
+];
+
+/// A heading of the page: its level, text and anchor id.
+struct HeadingRef {
+    level: u8,
+    text: String,
+    slug: String,
+}
+
+/// Put before every heading slug, as the editor does (`headingAnchors.ts`):
+/// keeps heading ids clear of other ids on the page.
+const HEADING_ID_PREFIX: &str = "h-";
+
+/// The headings of `events`, in order, with the ids the editor gives them
+/// (`h-` and the slug of `knot_markdown::slug`).
+fn collect_headings(events: &[pulldown_cmark::Event<'_>]) -> Vec<HeadingRef> {
+    use pulldown_cmark::{Event, Tag, TagEnd};
+    let mut slugger = knot_markdown::slug::Slugger::default();
+    let mut out = Vec::new();
+    let mut open: Option<(u8, String)> = None;
+    for event in events {
+        match event {
+            Event::Start(Tag::Heading { level, .. }) => open = Some((*level as u8, String::new())),
+            Event::Text(t) | Event::Code(t) => {
+                if let Some((_, text)) = open.as_mut() {
+                    text.push_str(t);
+                }
+            }
+            Event::End(TagEnd::Heading(_)) => {
+                if let Some((level, text)) = open.take() {
+                    let slug = format!("{HEADING_ID_PREFIX}{}", slugger.slug(&text));
+                    out.push(HeadingRef { level, text, slug });
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The table of contents box for `headings` down to `max_level`, which
+/// `index` sorts by depth. It lists them while they fit in what is left of
+/// the page's `budget`, taking them from it, and then says
+/// [`knot_export::TOC_TOO_MANY_HEADINGS`].
+fn toc_html(
+    headings: &[HeadingRef],
+    index: &knot_export::TocIndex,
+    max_level: u8,
+    budget: &mut knot_export::TocBudget,
+) -> String {
+    let shown = index.shown(max_level);
+    let mut html = String::from(
+        r#"<nav class="knot-box" aria-label="Contents"><p class="knot-box__title">Contents</p>"#,
+    );
+    if shown.is_empty() {
+        html.push_str("<p>No headings yet</p>");
+    } else {
+        let listed = budget.take(index, max_level);
+        if listed > 0 {
+            let top = shown.iter().map(|&i| headings[i].level).min().unwrap_or(1);
+            html.push_str(r#"<ul class="knot-box__list">"#);
+            for h in shown[..listed].iter().map(|&i| &headings[i]) {
+                let class = TOC_LEVEL_CLASSES[usize::from((h.level - top).min(4))];
+                html.push_str(&toc_entry_html(class, h));
+            }
+            html.push_str("</ul>");
+        }
+        if listed < shown.len() {
+            html.push_str(&format!("<p>{}</p>", knot_export::TOC_TOO_MANY_HEADINGS));
+        }
+    }
+    html.push_str("</nav>");
+    html
+}
+
+/// The line of a table of contents that links to `h`.
+fn toc_entry_html(class: &str, h: &HeadingRef) -> String {
+    format!(
+        r##"<li class="{class}"><a href="#{}">{}</a></li>"##,
+        h.slug,
+        html_escape(&h.text)
+    )
+}
+
+/// What [`toc_entry_html`] writes for `h`, counted without writing it, for
+/// the page's [`knot_export::TocBudget`]. Every level class is as long.
+fn toc_entry_bytes(h: &HeadingRef) -> usize {
+    const MARKUP: usize = r##"<li class=""><a href="#"></a></li>"##.len();
+    const CLASS: usize = TOC_LEVEL_CLASSES[0].len();
+    const _: () = {
+        let mut i = 1;
+        while i < TOC_LEVEL_CLASSES.len() {
+            assert!(TOC_LEVEL_CLASSES[i].len() == CLASS);
+            i += 1;
+        }
+    };
+    MARKUP + CLASS + h.slug.len() + html_escape_len(&h.text)
+}
+
+/// The callout box classes the sanitizer lets through: the box, one per
+/// kind, and the title line.
+const CALLOUT_CLASSES: [&str; 6] = [
+    "knot-callout",
+    "knot-callout--note",
+    "knot-callout--tip",
+    "knot-callout--important",
+    "knot-callout--warning",
+    "knot-callout--caution",
+];
+
+/// `events` with every alert blockquote replaced by a callout box: a
+/// `div.knot-callout` whose first line is its title (from `titles`, in
+/// order, or the kind's label), escaped.
+fn with_callouts(
+    events: Vec<pulldown_cmark::Event<'_>>,
+    titles: Vec<Option<String>>,
+) -> Vec<pulldown_cmark::Event<'_>> {
+    use knot_markdown::callout::CalloutKind;
+    use pulldown_cmark::{BlockQuoteKind, Event, Tag, TagEnd};
+    let mut titles = titles.into_iter();
+    let kind_of = |k: BlockQuoteKind| match k {
+        BlockQuoteKind::Note => CalloutKind::Note,
+        BlockQuoteKind::Tip => CalloutKind::Tip,
+        BlockQuoteKind::Important => CalloutKind::Important,
+        BlockQuoteKind::Warning => CalloutKind::Warning,
+        BlockQuoteKind::Caution => CalloutKind::Caution,
+    };
+    events
+        .into_iter()
+        .map(|event| match event {
+            Event::Start(Tag::BlockQuote(Some(k))) => {
+                let kind = kind_of(k);
+                let title = titles.next().flatten();
+                Event::Html(
+                    format!(
+                        r#"<div class="knot-callout knot-callout--{}"><p class="knot-callout__title">{}</p>"#,
+                        kind.as_str(),
+                        html_escape(title.as_deref().unwrap_or(kind.label()))
+                    )
+                    .into(),
+                )
+            }
+            Event::End(TagEnd::BlockQuote(Some(_))) => Event::Html("</div>".into()),
+            other => other,
+        })
+        .collect()
+}
+
+/// The depth of the table of contents sentinel image starting at
+/// `events[i]` (`Start(Image)` then `End(Image)`), if it is one.
+fn toc_sentinel_at(events: &[pulldown_cmark::Event<'_>], i: usize) -> Option<u8> {
+    use pulldown_cmark::{Event, Tag, TagEnd};
+    match (events.get(i), events.get(i + 1)) {
+        (Some(Event::Start(Tag::Image { dest_url, .. })), Some(Event::End(TagEnd::Image))) => {
+            knot_markdown::toc::toc_sentinel_level(dest_url)
+        }
+        _ => None,
+    }
+}
+
+/// `events` with ids on the headings and every table of contents sentinel
+/// (alone in a paragraph, or in a table cell) replaced by its box, all
+/// boxes together within one [`knot_export::TocBudget`].
+fn with_headings(events: Vec<pulldown_cmark::Event<'_>>) -> Vec<pulldown_cmark::Event<'_>> {
+    use pulldown_cmark::{Event, Tag, TagEnd};
+    let headings = collect_headings(&events);
+    let mut next_heading = headings.iter();
+    // Built at the first box, so a page without one never pays for it.
+    let mut index: Option<knot_export::TocIndex> = None;
+    let index_of = |headings: &[HeadingRef]| {
+        // Empty headings get an id but no line in a table of contents.
+        knot_export::TocIndex::new(headings.iter().map(|h| {
+            let level = if h.text.trim().is_empty() { 0 } else { h.level };
+            (level, toc_entry_bytes(h))
+        }))
+    };
+    let mut budget = knot_export::TocBudget::default();
+    let mut out = Vec::with_capacity(events.len());
+    let mut i = 0;
+    while i < events.len() {
+        if matches!(events[i], Event::Start(Tag::Paragraph))
+            && let Some(level) = toc_sentinel_at(&events, i + 1)
+            && matches!(events.get(i + 3), Some(Event::End(TagEnd::Paragraph)))
+        {
+            let index = index.get_or_insert_with(|| index_of(&headings));
+            out.push(Event::Html(
+                toc_html(&headings, index, level, &mut budget).into(),
+            ));
+            i += 4;
+            continue;
+        }
+        if let Some(level) = toc_sentinel_at(&events, i) {
+            let index = index.get_or_insert_with(|| index_of(&headings));
+            out.push(Event::InlineHtml(
+                toc_html(&headings, index, level, &mut budget).into(),
+            ));
+            i += 2;
+            continue;
+        }
+        let event = match &events[i] {
+            Event::Start(Tag::Heading {
+                level,
+                classes,
+                attrs,
+                ..
+            }) => Event::Start(Tag::Heading {
+                level: *level,
+                id: next_heading.next().map(|h| h.slug.clone().into()),
+                classes: classes.clone(),
+                attrs: attrs.clone(),
+            }),
+            other => other.clone(),
+        };
+        out.push(event);
+        i += 1;
+    }
+    out
+}
+
 fn render_markdown(
     title: &str,
     md: &str,
     token: &str,
     doc_link_map: &HashMap<Uuid, String>,
 ) -> String {
-    use pulldown_cmark::{Event, Options, Parser, Tag, html};
-    let mut opts = Options::empty();
-    opts.insert(Options::ENABLE_STRIKETHROUGH);
-    opts.insert(Options::ENABLE_TABLES);
-    opts.insert(Options::ENABLE_TASKLISTS);
-    let parser = Parser::new_ext(md, opts).map(|ev| match ev {
+    use pulldown_cmark::{Event, Parser, Tag, html};
+    // The importer's options, so alerts read as callout boxes here too.
+    let opts = knot_markdown::callout::parser_options();
+    // Table of contents markers become sentinel images, the same pre-pass
+    // the importer uses; `with_headings` turns them into the box and gives
+    // every heading the id the editor gives it.
+    let marked = knot_markdown::toc::mark_toc_markers(md);
+    // A titled callout marker becomes a bare alert, its title kept aside.
+    let callouts = knot_markdown::callout::mark_callouts(&marked);
+    let events: Vec<Event<'_>> = Parser::new_ext(&callouts.src, opts).collect();
+    let events = with_callouts(events, callouts.titles);
+    let parser = with_headings(events).into_iter().map(|ev| match ev {
         Event::Start(Tag::Image {
             link_type,
             dest_url,
@@ -182,10 +415,22 @@ fn render_markdown(
     // unsafe link schemes (`javascript:`) verbatim. This page is served to
     // ANONYMOUS visitors, so sanitize before embedding. Relative URLs are the
     // rewritten board/blob links (`/p/<token>/...`) and must pass through.
-    let body = ammonia::Builder::default()
-        .url_relative(ammonia::UrlRelative::PassThrough)
-        .clean(&raw)
-        .to_string();
+    // On top of the defaults: the heading ids and the table of contents
+    // box's own classes, nothing else (see `with_headings`).
+    let mut sanitizer = ammonia::Builder::default();
+    sanitizer.url_relative(ammonia::UrlRelative::PassThrough);
+    for heading in ["h1", "h2", "h3", "h4", "h5", "h6"] {
+        sanitizer.add_tag_attributes(heading, &["id"]);
+    }
+    sanitizer
+        .add_tag_attributes("nav", &["aria-label"])
+        .add_allowed_classes("nav", &["knot-box"])
+        .add_allowed_classes("p", &["knot-box__title"])
+        .add_allowed_classes("ul", &["knot-box__list"])
+        .add_allowed_classes("li", &TOC_LEVEL_CLASSES)
+        .add_allowed_classes("div", &CALLOUT_CLASSES)
+        .add_allowed_classes("p", &["knot-callout__title"]);
+    let body = sanitizer.clean(&raw).to_string();
     format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><title>{}</title>\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
@@ -195,7 +440,18 @@ fn render_markdown(
          pre,code{{font-family:ui-monospace,monospace;background:#f5f5f5;padding:2px 4px;border-radius:3px}}\
          pre{{padding:12px;overflow:auto}}\
          h1,h2,h3{{margin-top:1.5em}}\
-         img{{max-width:100%}}</style></head>\
+         img{{max-width:100%}}\
+.knot-box{{background:#f4f5f7;border:1px solid #d9dde3;border-radius:6px;padding:12px 16px;margin:1em 0}}\
+.knot-box__title{{margin:0 0 6px;font-size:.85em;font-weight:600;color:#666}}\
+.knot-box__list{{list-style:none;margin:0;padding:0}}\
+.knot-box__l1{{padding-left:1em}}.knot-box__l2{{padding-left:2em}}\
+.knot-box__l3{{padding-left:3em}}.knot-box__l4{{padding-left:4em}}\
+.knot-callout{{--h:#0969DA;border:1px solid color-mix(in oklab,var(--h) 45%,#fff);border-radius:6px;margin:1em 0;overflow:hidden}}\
+.knot-callout--tip{{--h:#1A7F37}}.knot-callout--important{{--h:#8250DF}}\
+.knot-callout--warning{{--h:#9A6700}}.knot-callout--caution{{--h:#CF222E}}\
+.knot-callout__title{{margin:0;padding:6px 12px;font-weight:600;font-size:.9em;\
+background:color-mix(in oklab,var(--h) 14%,#fff);color:color-mix(in oklab,var(--h) 80%,#222)}}\
+.knot-callout>:not(.knot-callout__title){{margin-left:12px;margin-right:12px}}</style></head>\
          <body><article>{}</article></body></html>",
         html_escape(title),
         body,
@@ -350,6 +606,18 @@ fn not_found() -> Response {
         .unwrap()
 }
 
+/// Bytes [`html_escape`] makes of `s`, without making them.
+fn html_escape_len(s: &str) -> usize {
+    s.bytes()
+        .map(|b| match b {
+            b'&' => "&amp;".len(),
+            b'<' | b'>' => "&lt;".len(),
+            b'"' => "&quot;".len(),
+            _ => 1,
+        })
+        .sum()
+}
+
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -430,6 +698,233 @@ mod tests {
         let md = "![alt](https://example.com/cat.png)\n";
         let html = render_markdown("Hello", md, "tok123", &HashMap::new());
         assert!(html.contains("https://example.com/cat.png"));
+    }
+
+    fn render(md: &str) -> String {
+        render_markdown("T", md, "tok", &HashMap::new())
+    }
+
+    #[test]
+    fn headings_get_slug_ids() {
+        let html = render("# Plan\n\n## Tasks\n\n## Tasks\n");
+        assert!(html.contains("<h1 id=\"h-plan\">Plan</h1>"), "{html}");
+        assert!(html.contains("<h2 id=\"h-tasks\">Tasks</h2>"), "{html}");
+        assert!(html.contains("<h2 id=\"h-tasks-1\">Tasks</h2>"), "{html}");
+    }
+
+    #[test]
+    fn expands_toc_marker_into_box() {
+        let html = render("[[_TOC_]]\n\n# Plan\n\n## Tasks\n\n### Details\n");
+        assert!(html.contains("class=\"knot-box\""), "{html}");
+        assert!(html.contains("class=\"knot-box__title\""), "{html}");
+        for slug in ["h-plan", "h-tasks", "h-details"] {
+            assert!(
+                html.contains(&format!("href=\"#{slug}\"")),
+                "{slug} in {html}"
+            );
+        }
+        assert!(!html.contains("[[_TOC_]]"), "{html}");
+        assert!(!html.contains("knot://toc"), "{html}");
+        // The box is not inside a paragraph.
+        assert!(!html.contains("<p><nav"), "{html}");
+    }
+
+    #[test]
+    fn renders_callout_box_with_label() {
+        let html = render("> [!WARNING]\n> x\n");
+        assert!(
+            html.contains("<div class=\"knot-callout knot-callout--warning\">"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<p class=\"knot-callout__title\">Warning</p>"),
+            "{html}"
+        );
+        assert!(html.contains(">x<"), "{html}");
+        assert!(!html.contains("<blockquote"), "{html}");
+    }
+
+    #[test]
+    fn renders_custom_title() {
+        let html = render("> [!tip] Wartung am Freitag\n> x\n");
+        assert!(html.contains("knot-callout--tip"), "{html}");
+        assert!(
+            html.contains("<p class=\"knot-callout__title\">Wartung am Freitag</p>"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn a_marker_pulldown_does_not_read_gives_no_title_to_the_next_box() {
+        let html = render(">  [!note] Lost\n> a\n\n> [!WARNING]\n> b\n");
+        assert!(
+            html.contains("<p class=\"knot-callout__title\">Warning</p>"),
+            "{html}"
+        );
+        assert!(html.contains("[!note] Lost"), "{html}");
+    }
+
+    #[test]
+    fn callout_title_is_escaped() {
+        let html = render("> [!note] <img src=x onerror=alert(1)> & \\*x\\*\n> body\n");
+        assert!(!html.contains("<img"), "{html}");
+        assert!(
+            html.contains(
+                "<p class=\"knot-callout__title\">&lt;img src=x onerror=alert(1)&gt; &amp; *x*</p>"
+            ),
+            "{html}"
+        );
+        assert!(html.contains(">body<"), "{html}");
+    }
+
+    #[test]
+    fn plain_quote_stays_blockquote() {
+        let html = render("> just a quote\n");
+        assert!(html.contains("<blockquote>"), "{html}");
+        assert!(!html.contains("class=\"knot-callout"), "{html}");
+    }
+
+    #[test]
+    fn raw_html_cannot_forge_callout_classes_beyond_allowed() {
+        let html = render(
+            "<div class=\"knot-callout evil\" onclick=\"alert(1)\" style=\"x\">hi</div>\n\n<p class=\"knot-callout__title other\">t</p>\n",
+        );
+        assert!(!html.contains("evil"), "{html}");
+        assert!(!html.contains("other"), "{html}");
+        assert!(!html.contains("onclick"), "{html}");
+        assert!(!html.contains("style=\"x\""), "{html}");
+    }
+
+    #[test]
+    fn toc_box_is_a_navigation_landmark() {
+        for md in [
+            "[[_TOC_]]\n\n# Plan\n",
+            "| [[_TOC_]] | b |\n| --- | --- |\n| c | d |\n\n# Plan\n",
+        ] {
+            let html = render(md);
+            assert!(
+                html.contains("<nav class=\"knot-box\" aria-label=\"Contents\">"),
+                "{html}"
+            );
+        }
+    }
+
+    #[test]
+    fn toc_respects_max_level_comment() {
+        let html = render("<!-- knot:toc maxLevel=1 -->\n[[_TOC_]]\n\n# Plan\n\n## Tasks\n");
+        assert!(html.contains("href=\"#h-plan\""), "{html}");
+        assert!(!html.contains("href=\"#h-tasks\""), "{html}");
+    }
+
+    #[test]
+    fn tables_of_contents_stop_listing_at_the_page_entry_budget() {
+        use knot_export::{MAX_PAGE_TOC_ENTRIES, TOC_TOO_MANY_HEADINGS};
+        // Each box lists every heading, so two boxes fit the budget and the
+        // third lists what is left, one short, and then the notice.
+        let headings = MAX_PAGE_TOC_ENTRIES / 3 + 1;
+        let mut md = String::from("[[_TOC_]]\n\n[[_TOC_]]\n\n[[_TOC_]]\n\n");
+        for i in 0..headings {
+            md.push_str(&format!("## H{i}\n\n"));
+        }
+        let html = render(&md);
+        assert_eq!(
+            html.matches("href=\"#h-h").count(),
+            MAX_PAGE_TOC_ENTRIES,
+            "entries"
+        );
+        assert_eq!(html.matches(TOC_TOO_MANY_HEADINGS).count(), 1, "notice");
+    }
+
+    #[test]
+    fn one_box_past_the_entry_budget_lists_what_fits_then_says_so() {
+        use knot_export::{MAX_PAGE_TOC_ENTRIES, TOC_TOO_MANY_HEADINGS};
+        let mut md = String::from("[[_TOC_]]\n\n");
+        for i in 0..=MAX_PAGE_TOC_ENTRIES {
+            md.push_str(&format!("## H{i}\n\n"));
+        }
+        let html = render(&md);
+        assert_eq!(
+            html.matches("href=\"#h-h").count(),
+            MAX_PAGE_TOC_ENTRIES,
+            "entries"
+        );
+        assert!(
+            html.contains(&format!("</ul><p>{TOC_TOO_MANY_HEADINGS}</p></nav>")),
+            "notice after the list"
+        );
+    }
+
+    #[test]
+    fn the_page_byte_budget_counts_escaped_text_not_raw_text() {
+        use knot_export::{MAX_PAGE_TOC_BYTES, TOC_TOO_MANY_HEADINGS};
+        // An eighth of the budget in `&`, which each escape to five bytes:
+        // the first box writes more than half the budget, so a second one
+        // finds too little left.
+        let amps = "&".repeat(MAX_PAGE_TOC_BYTES / 8);
+        let html = render(&format!("[[_TOC_]]\n\n[[_TOC_]]\n\n# {amps}\n"));
+        assert_eq!(html.matches("href=\"#h-section\"").count(), 1, "entries");
+        assert_eq!(html.matches(TOC_TOO_MANY_HEADINGS).count(), 1, "notice");
+    }
+
+    #[test]
+    fn toc_entry_bytes_is_what_the_entry_writes() {
+        let mut slugger = knot_markdown::slug::Slugger::default();
+        for text in ["Plan", "a \"quoted\" <b> & c", "\u{FDFA}\u{FDFA}", ""] {
+            let h = HeadingRef {
+                level: 2,
+                text: text.into(),
+                slug: format!("{HEADING_ID_PREFIX}{}", slugger.slug(text)),
+            };
+            for class in TOC_LEVEL_CLASSES {
+                assert_eq!(
+                    toc_entry_bytes(&h),
+                    toc_entry_html(class, &h).len(),
+                    "{text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn toc_leaves_out_empty_headings_but_keeps_their_ids() {
+        let html = render("#\n\n# Plan\n\n[[_TOC_]]\n");
+        assert_eq!(html.matches("href=\"#h-").count(), 1, "{html}");
+        assert!(html.contains("href=\"#h-plan\""), "{html}");
+        assert!(html.contains("<h1 id=\"h-section\"></h1>"), "{html}");
+    }
+
+    #[test]
+    fn a_box_without_headings_says_so_even_past_the_budget() {
+        use knot_export::{MAX_PAGE_TOC_ENTRIES, TOC_TOO_MANY_HEADINGS};
+        // The first box takes the whole budget; a depth-1 box on a page of
+        // only H2 headings has nothing to list, which is not too many.
+        let mut md = String::from("<!-- knot:toc maxLevel=1 -->\n[[_TOC_]]\n\n[[_TOC_]]\n\n");
+        md.insert_str(0, "[[_TOC_]]\n\n");
+        for i in 0..MAX_PAGE_TOC_ENTRIES {
+            md.push_str(&format!("## H{i}\n\n"));
+        }
+        let html = render(&md);
+        assert_eq!(html.matches("No headings yet").count(), 1, "empty box");
+        assert_eq!(html.matches(TOC_TOO_MANY_HEADINGS).count(), 1, "notice");
+    }
+
+    #[test]
+    fn expands_toc_in_a_table_cell() {
+        let html = render("| [[_TOC_]] | b |\n| --- | --- |\n| c | d |\n\n# Plan\n");
+        assert!(html.contains("class=\"knot-box\""), "{html}");
+        assert!(html.contains("href=\"#h-plan\""), "{html}");
+    }
+
+    #[test]
+    fn public_toc_keeps_html_sanitised() {
+        let md = "[[_TOC_]]\n\n<div class=\"evil\" id=\"x\" onclick=\"alert(1)\">hi</div>\n\n<nav class=\"knot-box evil\" onclick=\"alert(3)\" style=\"x\">n</nav>\n\n<script>alert(2)</script>\n\n# Plan\n";
+        let html = render(md);
+        assert!(!html.contains("<script"), "{html}");
+        assert!(!html.contains("onclick"), "{html}");
+        assert!(!html.contains("evil"), "{html}");
+        assert!(!html.contains("id=\"x\""), "{html}");
+        assert!(!html.contains("style="), "{html}");
+        assert!(html.contains("<h1 id=\"h-plan\">"), "{html}");
     }
 
     #[test]

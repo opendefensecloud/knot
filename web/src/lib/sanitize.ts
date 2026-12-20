@@ -16,7 +16,9 @@ export function sanitizeSvg(svg: string): string {
   return DOMPurify.sanitize(svg, {
     USE_PROFILES: { svg: true, svgFilters: true },
     FORBID_TAGS: ["script", "foreignObject"],
-    FORBID_ATTR: ["onload", "onerror", "onclick"],
+    // `data-tooltip` would make the app's tooltip layer show the author's
+    // text as if it were knot's own hint.
+    FORBID_ATTR: ["onload", "onerror", "onclick", "data-tooltip"],
   });
 }
 
@@ -39,6 +41,11 @@ const EDITOR_ALLOWED_ATTR = [
   "href", "title", "alt", "src", "class", "start",
   "colspan", "rowspan", "align",
   "type", "checked", "data-checked",
+  // A pasted `[[_TOC_]]`, until `markdownToHtml` makes it a table of contents.
+  "data-knot-toc",
+  // A callout box: blockquote[data-kind][data-title] (nodes/Callout.ts).
+  "data-kind",
+  "data-title",
 ];
 
 /**
@@ -52,13 +59,17 @@ const EDITOR_ALLOWED_ATTR = [
  * post-process the result without an `innerHTML` round-trip — reparsing
  * unsanitized markup into a detached element is enough to start an `<img>`
  * load and fire its `onerror`.
+ *
+ * DOMPurify returns null when it cannot parse the input at all; that fails
+ * closed to an empty fragment, so the paste inserts nothing.
  */
 export function sanitizeEditorFragment(html: string): DocumentFragment {
-  return DOMPurify.sanitize(html, {
+  const sanitizedFragment = DOMPurify.sanitize(html, {
     ALLOWED_TAGS: EDITOR_ALLOWED_TAGS,
     ALLOWED_ATTR: EDITOR_ALLOWED_ATTR,
     RETURN_DOM_FRAGMENT: true,
   });
+  return sanitizedFragment ?? document.createDocumentFragment();
 }
 
 /** What a CHANGELOG.md section can render to: prose, lists, code, links and

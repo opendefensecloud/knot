@@ -11,12 +11,12 @@ describe("SyncStatus", () => {
 
     const status = screen.getByTestId("sync-status");
     expect(status).toHaveTextContent("Changes refused");
-    expect(status).toHaveAttribute("title", expect.stringContaining("Reload the page"));
+    expect(status).toHaveAttribute("data-tooltip", expect.stringContaining("Reload the page"));
   });
 
   it("gives no hint where the label says enough", () => {
     render(<SyncStatus sync={{ status: "connected", pendingBytes: 0 }} />);
 
-    expect(screen.getByTestId("sync-status")).not.toHaveAttribute("title");
+    expect(screen.getByTestId("sync-status")).not.toHaveAttribute("data-tooltip");
   });
 });

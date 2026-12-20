@@ -9,8 +9,8 @@ use yrs::types::text::YChange;
 use yrs::{Any, Out, ReadTxn, Text, Transact, Xml, XmlFragment, XmlOut, XmlTextRef};
 
 use crate::model::{
-    Align, Block, Cell, ExportDoc, ImageSource, Inline, LinkTarget, List, ListItem, Marks, Run,
-    Table,
+    Align, Block, CalloutKind, Cell, ExportDoc, ImageSource, Inline, LinkTarget, List, ListItem,
+    Marks, Run, Table, TocEntry,
 };
 use crate::tables::resolve_shares;
 
@@ -42,6 +42,108 @@ pub const TABLE_COLUMN_ROWS: usize = 8;
 /// Largest `colspan` or `rowspan`; bigger values are clamped.
 pub const MAX_SPAN: usize = 64;
 
+/// Entries all the tables of contents of a page list together. Every box
+/// lists the whole page's headings, so boxes × headings would otherwise
+/// grow without bound; a box lists headings while they fit and then
+/// [`TOC_TOO_MANY_HEADINGS`].
+pub const MAX_PAGE_TOC_ENTRIES: usize = 5_000;
+
+/// Bytes all the tables of contents of a page write together, so one very
+/// long heading cannot be repeated by many boxes either. Each listed
+/// heading costs what its line writes, as the caller of [`TocIndex::new`]
+/// counts it: escaped text in exports, and escaped text, anchor and markup
+/// on share pages.
+pub const MAX_PAGE_TOC_BYTES: usize = 1 << 20;
+
+/// What the tables of contents of one page may still list: entries
+/// against [`MAX_PAGE_TOC_ENTRIES`] and bytes against
+/// [`MAX_PAGE_TOC_BYTES`]. Boxes take from it in document order.
+#[derive(Debug, Clone)]
+pub struct TocBudget {
+    entries: usize,
+    bytes: usize,
+}
+
+impl Default for TocBudget {
+    fn default() -> Self {
+        Self {
+            entries: MAX_PAGE_TOC_ENTRIES,
+            bytes: MAX_PAGE_TOC_BYTES,
+        }
+    }
+}
+
+impl TocBudget {
+    /// How many of the headings a box of depth `max_level` lists (from the
+    /// start of [`TocIndex::shown`]) fit in what is left, taking them from
+    /// the budget. Fewer than all of them means the box lists those and
+    /// then [`TOC_TOO_MANY_HEADINGS`]. It costs a binary search, whatever
+    /// the page holds. A depth outside 1–6 counts as the nearest of them.
+    pub fn take(&mut self, index: &TocIndex, max_level: u8) -> usize {
+        let d = TocIndex::slot(max_level);
+        let ends = &index.ends[d];
+        let room = &ends[..ends.len().min(self.entries)];
+        let listed = room.partition_point(|&end| end <= self.bytes);
+        let spent = listed.checked_sub(1).map_or(0, |last| ends[last]);
+        self.entries -= listed;
+        self.bytes -= spent;
+        listed
+    }
+}
+
+/// A page's headings grouped once by the depths 1–6 a table of contents can
+/// have, so every box finds what it lists (and its size) without going
+/// through all the headings again.
+#[derive(Debug, Clone, Default)]
+pub struct TocIndex {
+    /// For each depth, the positions of the headings a box of that depth
+    /// lists, in document order.
+    shown: [Vec<usize>; 6],
+    /// For each depth, the bytes a box of that depth writes up to and
+    /// including each of its headings (`shown`'s running total of cost).
+    ends: [Vec<usize>; 6],
+}
+
+impl TocIndex {
+    /// The index of `headings` (level and the bytes its line in a table of
+    /// contents writes, in document order). A heading of a level outside
+    /// 1–6 is never listed.
+    pub fn new(headings: impl IntoIterator<Item = (u8, usize)>) -> Self {
+        let mut index = Self::default();
+        let mut totals = [0usize; 6];
+        for (i, (level, cost)) in headings.into_iter().enumerate() {
+            if !(1..=6).contains(&level) {
+                continue;
+            }
+            let from = Self::slot(level);
+            let depths = totals[from..]
+                .iter_mut()
+                .zip(&mut index.shown[from..])
+                .zip(&mut index.ends[from..]);
+            for ((total, shown), ends) in depths {
+                *total = total.saturating_add(cost);
+                shown.push(i);
+                ends.push(*total);
+            }
+        }
+        index
+    }
+
+    /// The positions of the headings a box of depth `max_level` lists, in
+    /// document order. A depth outside 1–6 counts as the nearest of them.
+    pub fn shown(&self, max_level: u8) -> &[usize] {
+        &self.shown[Self::slot(max_level)]
+    }
+
+    fn slot(max_level: u8) -> usize {
+        usize::from(max_level.clamp(1, 6)) - 1
+    }
+}
+
+/// The last line of a table of contents that lists fewer than all its
+/// headings, having reached what is left of the page's [`TocBudget`].
+pub const TOC_TOO_MANY_HEADINGS: &str = "Too many headings to list";
+
 /// Result of walking a document.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Walked {
@@ -63,10 +165,11 @@ struct Tally {
 pub fn walk(doc: &yrs::Doc) -> Walked {
     let txn = doc.transact();
     let mut tally = Tally::default();
-    let blocks = match txn.get_xml_fragment("default") {
+    let mut blocks = match txn.get_xml_fragment("default") {
         Some(frag) => walk_blocks(&frag, &txn, &mut tally, 0),
         None => Vec::new(),
     };
+    fill_tocs(&mut blocks);
     Walked {
         doc: ExportDoc { blocks },
         unknown_elements: tally.unknown,
@@ -422,7 +525,19 @@ fn walk_single<T: ReadTxn>(
                 content: inlines(el, txn, depth),
             }
         }
-        "blockquote" => Block::Quote(walk_blocks(el, txn, tally, depth + 1)),
+        "blockquote" => {
+            let blocks = walk_blocks(el, txn, tally, depth + 1);
+            match attr(el, txn, "kind").and_then(|k| CalloutKind::parse(&k)) {
+                Some(kind) => Block::Callout {
+                    kind,
+                    title: attr(el, txn, "title")
+                        .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+                        .filter(|t| !t.is_empty()),
+                    blocks,
+                },
+                None => Block::Quote(blocks),
+            }
+        }
         "code_block" => {
             let language = attr(el, txn, "language").unwrap_or_default();
             let text = flatten_text(el, txn);
@@ -454,6 +569,13 @@ fn walk_single<T: ReadTxn>(
                 label,
             }
         }
+        "table_of_contents" => Block::Toc {
+            max_level: attr(el, txn, "maxLevel")
+                .and_then(|s| s.trim().parse::<f64>().ok())
+                .filter(|n| n.fract() == 0.0 && (1.0..=6.0).contains(n))
+                .map_or(3, |n| n as u8),
+            entries: Vec::new(),
+        },
         "attachment" => Block::Attachment {
             url: attr(el, txn, "url").unwrap_or_default(),
             name: attr(el, txn, "name").unwrap_or_default(),
@@ -663,11 +785,106 @@ pub enum DiagramRef {
 }
 
 /// Calls `f` for every block, depth first in document order.
+/// The page's headings as `(level, text)`, in order, empty ones left out.
+/// A heading's text ends at its first line break, and headings in table
+/// cells are left out, as on the public page, where Markdown has them as a
+/// cell's text.
+fn headings(blocks: &[Block]) -> Vec<(u8, String)> {
+    fn text(content: &[Inline]) -> String {
+        let mut s = String::new();
+        for inline in content {
+            match inline {
+                Inline::Run(r) => s.push_str(&r.text),
+                Inline::Link { runs, .. } => runs.iter().for_each(|r| s.push_str(&r.text)),
+                Inline::Break => break,
+            }
+        }
+        s
+    }
+    fn walk(blocks: &[Block], out: &mut Vec<(u8, String)>) {
+        for b in blocks {
+            match b {
+                Block::Heading { level, content } => {
+                    let t = text(content);
+                    if !t.trim().is_empty() {
+                        out.push((*level, t));
+                    }
+                }
+                Block::Quote(inner) | Block::Callout { blocks: inner, .. } => walk(inner, out),
+                Block::List(list) => list.items.iter().for_each(|i| walk(&i.blocks, out)),
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(blocks, &mut out);
+    out
+}
+
+/// Fills every [`Block::Toc`] with the headings down to its depth, in
+/// document order, each taking from one [`TocBudget`] for the page; a box
+/// that reaches what is left lists the headings that fit and then
+/// [`TOC_TOO_MANY_HEADINGS`].
+fn fill_tocs(blocks: &mut [Block]) {
+    let all = headings(blocks);
+    struct Page<'a> {
+        all: &'a [(u8, String)],
+        /// Built at the first box, so a page without one never pays for it.
+        index: Option<TocIndex>,
+        budget: TocBudget,
+    }
+    fn fill(blocks: &mut [Block], page: &mut Page<'_>) {
+        for b in blocks {
+            match b {
+                Block::Toc { max_level, entries } => {
+                    let all = page.all;
+                    let index = page.index.get_or_insert_with(|| {
+                        TocIndex::new(all.iter().map(|(l, t)| (*l, crate::xml::esc_text_len(t))))
+                    });
+                    let shown = index.shown(*max_level);
+                    let listed = page.budget.take(index, *max_level);
+                    let top = shown.iter().map(|&i| all[i].0).min().unwrap_or(1);
+                    *entries = shown[..listed]
+                        .iter()
+                        .map(|&i| TocEntry {
+                            level: (all[i].0 - top).min(4),
+                            text: all[i].1.clone(),
+                        })
+                        .collect();
+                    if listed < shown.len() {
+                        entries.push(TocEntry {
+                            level: 0,
+                            text: TOC_TOO_MANY_HEADINGS.into(),
+                        });
+                    }
+                }
+                Block::Quote(inner) | Block::Callout { blocks: inner, .. } => fill(inner, page),
+                Block::List(list) => list
+                    .items
+                    .iter_mut()
+                    .for_each(|i| fill(&mut i.blocks, page)),
+                Block::Table(table) => table
+                    .rows
+                    .iter_mut()
+                    .flatten()
+                    .for_each(|c| fill(&mut c.blocks, page)),
+                _ => {}
+            }
+        }
+    }
+    let mut page = Page {
+        all: &all,
+        index: None,
+        budget: TocBudget::default(),
+    };
+    fill(blocks, &mut page);
+}
+
 fn visit_blocks<'a>(blocks: &'a [Block], f: &mut impl FnMut(&'a Block)) {
     for b in blocks {
         f(b);
         match b {
-            Block::Quote(inner) => visit_blocks(inner, f),
+            Block::Quote(inner) | Block::Callout { blocks: inner, .. } => visit_blocks(inner, f),
             Block::List(list) => {
                 for item in &list.items {
                     visit_blocks(&item.blocks, f);

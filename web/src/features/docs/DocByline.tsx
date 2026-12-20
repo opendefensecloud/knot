@@ -153,8 +153,9 @@ function ContributorRow({ c }: { c: DocContributor }) {
     >
       <Avatar name={c.display_name} seed={c.user_id} />
       <span className="flex-1 min-w-0 truncate text-fg">{c.display_name}</span>
-      <span className="shrink-0 text-fg-muted" title={new Date(c.last_edited_at).toLocaleString()}>
+      <span className="shrink-0 text-fg-muted" data-tooltip={new Date(c.last_edited_at).toLocaleString()}>
         edited {relTime(c.last_edited_at)}
+        <span className="sr-only">, {new Date(c.last_edited_at).toLocaleString()}</span>
       </span>
     </li>
   );

@@ -17,10 +17,14 @@ type Item = {
 };
 
 const ITEMS: Item[] = [
+  { testId: "toolbar-table-add-row-above", label: "Add row above", icon: <Rows3 size={15} aria-hidden />,
+    run: (e) => e.chain().focus().addRowAbove().run() },
   { testId: "toolbar-table-add-row", label: "Add row below", icon: <Rows3 size={15} aria-hidden />,
     run: (e) => e.chain().focus().addRowAfter().run() },
   { testId: "toolbar-table-delete-row", label: "Delete row", icon: <Rows3 size={15} aria-hidden />,
     run: (e) => e.chain().focus().deleteRow().run() },
+  { testId: "toolbar-table-add-col-left", label: "Add column left", icon: <Columns3 size={15} aria-hidden />,
+    run: (e) => e.chain().focus().addColumnBefore().run() },
   { testId: "toolbar-table-add-col", label: "Add column right", icon: <Columns3 size={15} aria-hidden />,
     run: (e) => e.chain().focus().addColumnAfter().run() },
   { testId: "toolbar-table-delete-col", label: "Delete column", icon: <Columns3 size={15} aria-hidden />,
@@ -92,7 +96,7 @@ export function TableMenu({ editor, btnClass }: { editor: Editor; btnClass: stri
       <button
         type="button"
         data-testid="toolbar-table"
-        title="Insert table"
+        data-tooltip="Insert table"
         aria-label="Insert table"
         onClick={() => {
           setOpen(false);
@@ -129,7 +133,7 @@ export function TableMenu({ editor, btnClass }: { editor: Editor; btnClass: stri
         ref={buttonRef}
         type="button"
         data-testid="toolbar-table-menu"
-        title="Table"
+        data-tooltip="Table"
         aria-label="Table"
         aria-haspopup="menu"
         aria-expanded={open}

@@ -271,8 +271,9 @@ export const SuggestionCard = memo(function SuggestionCard({
       <div className="flex gap-2 items-center mb-2">
         <Avatar name={authorName} seed={s.author_id} size="sm" />
         <span className="font-semibold text-[13px] text-fg">{authorName}</span>
-        <span className="text-fg-muted text-[12px]" title={new Date(s.created_at).toLocaleString()}>
+        <span className="text-fg-muted text-[12px]" data-tooltip={new Date(s.created_at).toLocaleString()}>
           {relTime(s.created_at)}
+          <span className="sr-only">, {new Date(s.created_at).toLocaleString()}</span>
         </span>
         <span className="ml-auto text-[11px] font-medium px-1.5 py-0.5 rounded bg-blue-600/10 text-blue-700 dark:text-blue-300">
           {KIND_LABEL[s.kind]}

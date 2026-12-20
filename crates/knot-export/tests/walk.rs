@@ -868,3 +868,215 @@ fn walk_glue_merges_equal_marks() {
         ])]
     );
 }
+
+fn toc_entries(blocks: &[Block]) -> Vec<(u8, String)> {
+    match blocks {
+        [Block::Toc { entries, .. }, ..] => {
+            entries.iter().map(|e| (e.level, e.text.clone())).collect()
+        }
+        other => panic!("no table of contents first: {other:?}"),
+    }
+}
+
+#[test]
+fn toc_lists_headings_up_to_max_level() {
+    let w = walk(&build(vec![
+        el(
+            "table_of_contents",
+            vec![("maxLevel", Any::Number(2.0))],
+            vec![],
+        ),
+        h(1, "A"),
+        h(2, "B"),
+        h(3, "C"),
+    ]));
+    assert_eq!(
+        toc_entries(&w.doc.blocks),
+        vec![(0, "A".into()), (1, "B".into())]
+    );
+    assert!(w.unknown_elements.is_empty(), "{:?}", w.unknown_elements);
+}
+
+#[test]
+fn toc_indents_relative_to_the_shallowest_and_caps_at_4() {
+    let w = walk(&build(vec![
+        el("table_of_contents", vec![("maxLevel", "6".into())], vec![]),
+        h(2, "B"),
+        h(3, ""),
+        el("blockquote", vec![], vec![h(3, "C")]),
+        h(6, "F"),
+    ]));
+    assert_eq!(
+        toc_entries(&w.doc.blocks),
+        vec![(0, "B".into()), (1, "C".into()), (4, "F".into())]
+    );
+}
+
+#[test]
+fn toc_without_max_level_lists_three_levels() {
+    let w = walk(&build(vec![
+        el("table_of_contents", vec![], vec![]),
+        h(1, "A"),
+        h(4, "D"),
+    ]));
+    assert_eq!(toc_entries(&w.doc.blocks), vec![(0, "A".into())]);
+}
+
+#[test]
+fn toc_leaves_out_headings_in_table_cells() {
+    let cell = |children| el("table_cell", vec![], children);
+    let w = walk(&build(vec![
+        el("table_of_contents", vec![], vec![]),
+        el(
+            "table",
+            vec![],
+            vec![el("table_row", vec![], vec![cell(vec![h(2, "In cell")])])],
+        ),
+        h(2, "B"),
+    ]));
+    assert_eq!(toc_entries(&w.doc.blocks), vec![(0, "B".into())]);
+}
+
+#[test]
+fn a_blockquote_with_a_kind_is_a_callout() {
+    let w = walk(&build(vec![el(
+        "blockquote",
+        vec![("kind", "warning".into()), ("title", " W \n".into())],
+        vec![p("x")],
+    )]));
+    assert_eq!(
+        w.doc.blocks,
+        vec![Block::Callout {
+            kind: knot_export::CalloutKind::Warning,
+            title: Some("W".into()),
+            blocks: vec![Block::Paragraph(vec![Inline::Run(run("x"))])],
+        }]
+    );
+}
+
+#[test]
+fn a_blockquote_with_an_unknown_kind_is_a_quote() {
+    let w = walk(&build(vec![el(
+        "blockquote",
+        vec![("kind", "danger".into())],
+        vec![p("x")],
+    )]));
+    assert_eq!(
+        w.doc.blocks,
+        vec![Block::Quote(vec![Block::Paragraph(vec![Inline::Run(
+            run("x")
+        )])])]
+    );
+}
+
+#[test]
+fn toc_lists_headings_inside_a_callout() {
+    let w = walk(&build(vec![
+        el("table_of_contents", vec![], vec![]),
+        el(
+            "blockquote",
+            vec![("kind", "note".into())],
+            vec![h(2, "Inside")],
+        ),
+    ]));
+    assert_eq!(toc_entries(&w.doc.blocks), vec![(0, "Inside".into())]);
+}
+
+#[test]
+fn tables_of_contents_stop_listing_at_the_page_entry_budget() {
+    use knot_export::{MAX_PAGE_TOC_ENTRIES, TOC_TOO_MANY_HEADINGS};
+    // Each box lists every heading, so two boxes fit the budget and the
+    // third lists what is left, one short, and then the notice.
+    let headings = MAX_PAGE_TOC_ENTRIES / 3 + 1;
+    let toc = || el("table_of_contents", vec![], vec![]);
+    let mut children = vec![toc(), toc(), toc()];
+    children.extend((0..headings).map(|i| h(2, &format!("H{i}"))));
+    let w = walk(&build(children));
+    let lens: Vec<usize> = w.doc.blocks[..3]
+        .iter()
+        .map(|b| match b {
+            Block::Toc { entries, .. } => entries.len(),
+            other => panic!("not a table of contents: {other:?}"),
+        })
+        .collect();
+    assert_eq!(lens, vec![headings, headings, headings]);
+    let third = toc_entries(&w.doc.blocks[2..]);
+    assert_eq!(third[headings - 2], (0, format!("H{}", headings - 2)));
+    assert_eq!(third[headings - 1], (0, TOC_TOO_MANY_HEADINGS.into()));
+}
+
+#[test]
+fn one_table_of_contents_past_the_entry_budget_lists_what_fits_then_says_so() {
+    use knot_export::{MAX_PAGE_TOC_ENTRIES, TOC_TOO_MANY_HEADINGS};
+    let mut children = vec![el("table_of_contents", vec![], vec![])];
+    children.extend((0..=MAX_PAGE_TOC_ENTRIES).map(|i| h(2, &format!("H{i}"))));
+    let w = walk(&build(children));
+    let entries = toc_entries(&w.doc.blocks);
+    assert_eq!(entries.len(), MAX_PAGE_TOC_ENTRIES + 1);
+    assert_eq!(
+        entries[MAX_PAGE_TOC_ENTRIES - 1],
+        (0, format!("H{}", MAX_PAGE_TOC_ENTRIES - 1))
+    );
+    assert_eq!(
+        entries[MAX_PAGE_TOC_ENTRIES],
+        (0, TOC_TOO_MANY_HEADINGS.into())
+    );
+}
+
+#[test]
+fn tables_of_contents_stop_listing_at_the_page_byte_budget() {
+    use knot_export::{MAX_PAGE_TOC_BYTES, TOC_TOO_MANY_HEADINGS};
+    // One heading just over half the budget: the first box lists it, a
+    // second one would go past the budget.
+    let long = "a".repeat(MAX_PAGE_TOC_BYTES / 2 + 1);
+    let toc = || el("table_of_contents", vec![], vec![]);
+    let w = walk(&build(vec![toc(), toc(), h(1, &long)]));
+    assert_eq!(toc_entries(&w.doc.blocks), vec![(0, long.clone())]);
+    assert_eq!(
+        toc_entries(&w.doc.blocks[1..]),
+        vec![(0, TOC_TOO_MANY_HEADINGS.into())]
+    );
+}
+
+#[test]
+fn the_page_byte_budget_counts_escaped_text_not_raw_text() {
+    use knot_export::{MAX_PAGE_TOC_BYTES, TOC_TOO_MANY_HEADINGS};
+    // An eighth of the budget in `&`, which XML escapes to five bytes each:
+    // the first box writes more than half the budget, so a second one finds
+    // too little left.
+    let amps = "&".repeat(MAX_PAGE_TOC_BYTES / 8);
+    let toc = || el("table_of_contents", vec![], vec![]);
+    let w = walk(&build(vec![toc(), toc(), h(1, &amps)]));
+    assert_eq!(toc_entries(&w.doc.blocks), vec![(0, amps.clone())]);
+    assert_eq!(
+        toc_entries(&w.doc.blocks[1..]),
+        vec![(0, TOC_TOO_MANY_HEADINGS.into())]
+    );
+}
+
+#[test]
+fn a_table_of_contents_in_a_table_cell_spends_the_same_budget_up_to_its_last_entry() {
+    use knot_export::{MAX_PAGE_TOC_ENTRIES, TOC_TOO_MANY_HEADINGS};
+    // Two boxes of half the budget each fill it exactly, the one in the
+    // table cell included; the third box finds nothing left.
+    let headings = MAX_PAGE_TOC_ENTRIES / 2;
+    let toc = || el("table_of_contents", vec![], vec![]);
+    let cell = el("table_cell", vec![], vec![toc()]);
+    let mut children = vec![
+        toc(),
+        el("table", vec![], vec![el("table_row", vec![], vec![cell])]),
+        toc(),
+    ];
+    children.extend((0..headings).map(|i| h(2, &format!("H{i}"))));
+    let w = walk(&build(children));
+    let in_cell = match &w.doc.blocks[1] {
+        Block::Table(t) => t.rows[0][0].blocks.clone(),
+        other => panic!("not a table: {other:?}"),
+    };
+    assert_eq!(toc_entries(&w.doc.blocks).len(), headings);
+    assert_eq!(toc_entries(&in_cell).len(), headings);
+    assert_eq!(
+        toc_entries(&w.doc.blocks[2..]),
+        vec![(0, TOC_TOO_MANY_HEADINGS.into())]
+    );
+}

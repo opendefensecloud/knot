@@ -31,7 +31,7 @@ export function Avatar({
   return (
     <span
       aria-hidden
-      title={title ?? name}
+      data-tooltip={title ?? name}
       className={`inline-flex items-center justify-center rounded-full text-white font-semibold select-none shrink-0 ${sizes[size]}`}
       style={{ background: muted ? "var(--color-fg-muted)" : colorFor(seed) }}
     >

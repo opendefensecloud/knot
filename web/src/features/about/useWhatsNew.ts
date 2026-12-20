@@ -1,7 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { useLocation } from "react-router-dom";
+
+import { useViewport } from "../../hooks/useViewport";
 import type { ApiError } from "../../lib/api";
 import type { WhatsNew } from "../../lib/validators";
+import { useUi } from "../../stores/ui";
 
 import { aboutApi } from "./about.api";
 
@@ -33,4 +37,19 @@ export function useMarkSeen(): () => void {
     onSettled: () => qc.invalidateQueries({ queryKey: WHATS_NEW_KEY }),
   });
   return mutate;
+}
+
+/**
+ * Whether the What's New card shows now. Other one-time cards in the same
+ * corner wait while it does, so the two never stack.
+ */
+export function useWhatsNewCardVisible(): boolean {
+  const q = useWhatsNew();
+  const { pathname } = useLocation();
+  const mobile = useViewport() === "mobile";
+  const sidebarOpen = useUi((s) => s.sidebarOpen);
+  const info = q.data && "ok" in q.data ? q.data.ok : null;
+  if (!info || info.dev || info.unseen.length === 0 || pathname === "/about") return false;
+  // On a phone the open menu drawer has the whole screen; the card waits.
+  return !(mobile && sidebarOpen);
 }

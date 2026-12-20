@@ -32,6 +32,7 @@ import { workspaceApi } from "../workspace/workspace.api";
 import { docsApi } from "../docs/docs.api";
 import { SELECTION_FLOAT_WIDTH, computeAddCommentPos } from "./addCommentPos";
 import { createExtensions } from "./extensions";
+import { scrollToHeading } from "./scrollToHeading";
 import { subpageCreator } from "./pageLinkCreate";
 import {
   type HighlightedComment,
@@ -575,6 +576,39 @@ function EditorBody({
   // Markdown view) rather than showing what this page last saw.
   useEffect(() => () => { setSuggestionLive({}); }, [setSuggestionLive]);
 
+  // Opening a page at `#<heading id>` (a copied table of contents link):
+  // scroll there once that heading has arrived, then stop listening.
+  useEffect(() => {
+    if (!editor) return;
+    let slug = "";
+    try {
+      slug = decodeURIComponent(window.location.hash.slice(1));
+    } catch {
+      return;
+    }
+    if (!slug) return;
+    let done = false;
+    let frame = 0;
+    const attempt = () => {
+      if (done || editor.isDestroyed) return;
+      if (scrollToHeading(slug, editor.view.dom)) {
+        done = true;
+        pair.doc.off("update", onUpdate);
+      }
+    };
+    const onUpdate = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(attempt);
+    };
+    onUpdate();
+    pair.doc.on("update", onUpdate);
+    return () => {
+      done = true;
+      cancelAnimationFrame(frame);
+      pair.doc.off("update", onUpdate);
+    };
+  }, [editor, pair.doc]);
+
   // Push the readable pages into the doc-link decorations. Guarded like the
   // highlight effect above: the outgoing editor may already be destroyed.
   useEffect(() => {
@@ -711,7 +745,8 @@ function EditorBody({
               data-testid="suggest-change-float"
               onClick={startSuggestion}
               disabled={!selectionScope?.ok}
-              title={selectionScope && !selectionScope.ok ? SCOPE_TOOLTIP[selectionScope.reason] : undefined}
+              data-tooltip={selectionScope && !selectionScope.ok ? SCOPE_TOOLTIP[selectionScope.reason] : undefined}
+              aria-description={selectionScope && !selectionScope.ok ? SCOPE_TOOLTIP[selectionScope.reason] : undefined}
               className="bg-surface text-fg border border-border rounded px-2 py-0.5 text-[12px] font-medium cursor-pointer shadow-md hover:bg-muted transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               Suggest change
@@ -764,7 +799,8 @@ function PresenceBar({ presence }: { presence: Peer[] }) {
         {visible.map((p, i) => (
           <span
             key={i}
-            title={p.name}
+            data-tooltip={p.name}
+            role="img"
             aria-label={p.name}
             className="inline-flex items-center justify-center h-7 w-7 rounded-full text-white text-[12px] font-semibold ring-2 ring-bg shadow-sm select-none"
             style={{ background: p.color }}
@@ -774,7 +810,9 @@ function PresenceBar({ presence }: { presence: Peer[] }) {
         ))}
         {overflow > 0 && (
           <span
-            title={`${overflow} more`}
+            data-tooltip={`${overflow} more`}
+            role="img"
+            aria-label={`${overflow} more`}
             className="inline-flex items-center justify-center h-7 min-w-7 px-1.5 rounded-full bg-muted text-fg-muted text-[11px] font-semibold ring-2 ring-bg shadow-sm"
           >
             +{overflow}

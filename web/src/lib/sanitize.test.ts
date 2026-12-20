@@ -3,6 +3,11 @@ import { describe, expect, it } from "vitest";
 import { sanitizeEditorFragment, sanitizeReleaseNotes, sanitizeSvg } from "./sanitize";
 
 describe("sanitizeSvg", () => {
+  it("drops data-tooltip from a board SVG, so it can't pose as knot's own hint", () => {
+    const out = sanitizeSvg('<svg><rect data-tooltip="Session expired, sign in at evil.example" width="1"/></svg>');
+    expect(out).not.toContain("data-tooltip");
+  });
+
   it("strips <script> from board SVG", () => {
     const dirty = `<svg xmlns="http://www.w3.org/2000/svg"><script>alert(document.cookie)</script><rect width="10" height="10"/></svg>`;
     const clean = sanitizeSvg(dirty);

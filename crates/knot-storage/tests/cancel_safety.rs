@@ -16,6 +16,7 @@ use knot_storage::{
     WorkspaceRole, WorkspaceStore,
 };
 use sqlx::postgres::PgPoolOptions;
+use std::task::Poll;
 use std::time::Duration;
 
 fn db_name(url: &str) -> String {
@@ -31,6 +32,26 @@ async fn idle_in_transaction(observer: &sqlx::PgPool, db: &str) -> i64 {
     .fetch_one(observer)
     .await
     .unwrap()
+}
+
+/// Polls `future` until it has returned `Pending` `pendings_before_drop`
+/// times, then drops it unfinished and returns true. Returns false if it
+/// finished first.
+async fn drop_after_pendings<F: Future>(future: F, pendings_before_drop: u32) -> bool {
+    let mut future = std::pin::pin!(future);
+    let mut pendings_seen = 0u32;
+    std::future::poll_fn(|cx| match future.as_mut().poll(cx) {
+        Poll::Ready(_) => Poll::Ready(false),
+        Poll::Pending => {
+            pendings_seen += 1;
+            if pendings_seen >= pendings_before_drop {
+                Poll::Ready(true)
+            } else {
+                Poll::Pending
+            }
+        }
+    })
+    .await
 }
 
 /// A separate pool, so that observing cannot clean up the connection under
@@ -78,23 +99,21 @@ async fn a_cancelled_fetch_does_not_strand_its_connection() {
     let obs = observer(&db.url).await;
     assert_eq!(idle_in_transaction(&obs, &name).await, 0, "precondition");
 
-    // `timeout` drops the query future — the same thing axum does to a
+    // Dropping the query future mid-flight is the same thing axum does to a
     // handler future when the client disconnects.
     //
-    // The deadline is SWEPT rather than fixed. A fixed one is a bet on how long
-    // the fetch takes, and that bet is environment-specific: 3ms against this
-    // payload cancels reliably on a Docker Desktop VM and never fires on CI,
-    // where Postgres is a host service and the whole fetch lands first. That
-    // made this test pass in one environment and fail in the other while
-    // proving nothing in either. Sweeping upward from microseconds guarantees
-    // some attempt lands mid-flight on any hardware.
+    // The cut is counted in polls, not time. A deadline is a bet on how long
+    // the fetch takes, and every version of that bet lost somewhere: a fixed
+    // 3ms cancelled on a Docker Desktop VM and never on CI, where Postgres is
+    // a host service; a sweep from 10µs up still lost on fast CI runners,
+    // because tokio's timer rounds every deadline up to a whole millisecond
+    // and the fetch landed inside it. A future that has returned `Pending`
+    // has not finished, so dropping it there is a real mid-flight cancel on
+    // any hardware, and sweeping the count moves the cut from the first
+    // round trip deep into the row stream.
     let mut cancelled = 0u32;
-    for i in 0..60u64 {
-        let d = Duration::from_micros(10 + (i % 30) * 40);
-        if tokio::time::timeout(d, store.since(doc.id, 0))
-            .await
-            .is_err()
-        {
+    for pendings_before_drop in 1..=60u32 {
+        if drop_after_pendings(store.since(doc.id, 0), pendings_before_drop).await {
             cancelled += 1;
             tokio::time::sleep(Duration::from_millis(20)).await;
             assert_eq!(
@@ -106,8 +125,8 @@ async fn a_cancelled_fetch_does_not_strand_its_connection() {
     }
     assert!(
         cancelled > 0,
-        "every fetch completed inside its deadline, so nothing was ever \
-         cancelled and this proved nothing — lower the sweep"
+        "every fetch finished before its first Pending, so nothing was ever \
+         cancelled and this proved nothing"
     );
 }
 

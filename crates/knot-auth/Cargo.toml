@@ -25,4 +25,5 @@ regex.workspace = true
 fast-params = []
 
 [dev-dependencies]
+axum.workspace = true
 tokio = { version = "1", features = ["macros", "rt", "time", "test-util"] }

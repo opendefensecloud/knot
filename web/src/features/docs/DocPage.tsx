@@ -562,11 +562,10 @@ export default function DocPage() {
               to="permissions"
               data-testid="open-permissions"
               aria-label="Share"
-              title="Share & permissions"
-              className="inline-flex items-center gap-1.5 h-9 px-3 rounded text-[13px] font-medium text-fg-muted hover:text-fg hover:bg-muted transition-colors ease-swift duration-150"
+              data-tooltip="Share & permissions"
+              className="inline-flex items-center justify-center rounded h-9 w-9 transition-colors ease-swift duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent text-fg-muted hover:text-fg hover:bg-muted"
             >
               <Share2 size={16} aria-hidden />
-              <span>Share</span>
             </Link>
           )}
           <DocWidthToggle />
@@ -598,7 +597,7 @@ export default function DocPage() {
               to={`/doc/${id}/audit`}
               data-testid="open-audit"
               aria-label="Audit log"
-              title="Audit log"
+              data-tooltip="Audit log"
               className="inline-flex items-center justify-center rounded h-9 w-9 transition-colors ease-swift duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent text-fg-muted hover:text-fg hover:bg-muted"
             >
               <ScrollText size={16} aria-hidden />
@@ -710,7 +709,7 @@ function RestrictedChip({ linksToPermissions }: { linksToPermissions: boolean })
       <Link
         to="permissions"
         data-testid="restricted-chip"
-        title="Only people with access can see this page"
+        data-tooltip="Only people with access can see this page"
         className={`${CHIP_CLASS} no-underline hover:text-fg transition-colors`}
       >
         {content}
@@ -718,7 +717,7 @@ function RestrictedChip({ linksToPermissions }: { linksToPermissions: boolean })
     );
   }
   return (
-    <span data-testid="restricted-chip" title="Only people with access can see this page" className={CHIP_CLASS}>
+    <span data-testid="restricted-chip" data-tooltip="Only people with access can see this page" className={CHIP_CLASS}>
       {content}
     </span>
   );

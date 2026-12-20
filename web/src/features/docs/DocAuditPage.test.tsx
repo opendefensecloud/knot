@@ -276,7 +276,7 @@ describe("DocAuditPage", () => {
     );
     const time = events[0]!.querySelector("time");
     expect(time).toHaveAttribute("dateTime", HOUR_AGO);
-    expect(time).toHaveAttribute("title", new Date(HOUR_AGO).toLocaleString());
+    expect(time).toHaveAttribute("data-tooltip", new Date(HOUR_AGO).toLocaleString());
     expect(time).toHaveTextContent("2h ago");
   });
 
