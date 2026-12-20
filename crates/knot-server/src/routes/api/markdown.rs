@@ -11,13 +11,12 @@
 //! transform) and hand the bytes to the room, which applies + persists +
 //! fans out to local connections.
 //!
-//! Import takes `?mode=append` (the default) or `?mode=replace`. Append
-//! hands the parsed bytes to `Event::ApplyUpdate`, which Yjs *merges* into
-//! the live fragment — right for `from_template`, which always targets a
-//! fresh doc, wrong for importing over a page that already has content
-//! (you get both, concatenated). Replace goes through
-//! `Event::ReplaceWithMarkdown`, which clears the fragment and applies in a
-//! single transaction. The default stays `append` so existing callers are
+//! Import takes `?mode=append` (the default) or `?mode=replace`. Append adds
+//! the content behind the page's last block
+//! (`knot_markdown::from_markdown::parse_after`) and sends that through
+//! `Event::ApplyUpdate`, so edits made meanwhile are kept. Replace goes
+//! through `Event::ReplaceWithMarkdown`, which clears the fragment and applies
+//! in a single transaction. The default stays `append` so existing callers are
 //! unaffected; the doc page's import control asks for `replace`.
 
 use axum::{
@@ -483,9 +482,8 @@ pub(super) async fn import_inline(
     if role.0 == knot_storage::WorkspaceRole::Viewer {
         return json_err(StatusCode::FORBIDDEN, "acl.editor_required", "");
     }
-    // `append` is the default because it is what shipped: `from_template`
-    // and any existing API client rely on the merge. Only the doc page's
-    // import control asks for `replace`.
+    // `append` is the default because it is what shipped, and API clients
+    // rely on it. Only the doc page's import control asks for `replace`.
     let replace = match q.mode.as_deref() {
         None | Some("append") => false,
         Some("replace") => true,
@@ -504,22 +502,33 @@ pub(super) async fn import_inline(
         Err(_) => return json_err(StatusCode::UNPROCESSABLE_ENTITY, "markdown.not_utf8", ""),
     };
 
-    // Parse markdown to a y-update via knot_markdown. The parse function
-    // builds a fresh transient doc and hands us the initial state update
-    // bytes; we drop the doc and pass the bytes to the room.
-    let update_bytes = match knot_markdown::from_markdown::parse(&text) {
-        Ok((_doc, bytes)) => bytes,
-        Err(e) => {
-            tracing::warn!(error=?e, "md import parse");
-            return json_err(StatusCode::UNPROCESSABLE_ENTITY, "markdown.parse", "");
-        }
-    };
-
     let room = match rooms.acquire(doc_id).await {
         Ok(h) => h,
         Err(e) => {
             tracing::error!(error=?e, %doc_id, "room acquire failed");
             return internal();
+        }
+    };
+
+    // Parse markdown to a y-update via knot_markdown: the whole new content
+    // for a replace, and for an append the blocks to add behind the page's
+    // last one, which takes a copy of the page to anchor them in.
+    let parsed = if replace {
+        knot_markdown::from_markdown::parse(&text).map(|(_doc, bytes)| bytes)
+    } else {
+        match room_snapshot(&room, doc_id).await {
+            Ok((page, _seq)) => knot_markdown::from_markdown::parse_after(&page, &text),
+            Err(e) => {
+                tracing::error!(error=?e, %doc_id, "md import snapshot");
+                return internal();
+            }
+        }
+    };
+    let update_bytes = match parsed {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            tracing::warn!(error=?e, "md import parse");
+            return json_err(StatusCode::UNPROCESSABLE_ENTITY, "markdown.parse", "");
         }
     };
     // The two events reply over differently-typed channels (`EngineError`
