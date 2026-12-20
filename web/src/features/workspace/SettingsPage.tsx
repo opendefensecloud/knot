@@ -1,11 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "react-router-dom";
 import { useState } from "react";
 
 import { FoldHorizontal, UnfoldHorizontal } from "lucide-react";
 
 import { authApi } from "../../auth/session.api";
 import { useSession } from "../../auth/SessionContext";
+import { useSignOut } from "../../auth/useSignOut";
 import { useUi } from "../../stores/ui";
 
 import { ApiKeysSection } from "../apiKeys/ApiKeysSection";
@@ -51,7 +51,7 @@ export default function SettingsPage() {
   const ws = useQuery({ queryKey: ["workspace"], queryFn: () => workspaceApi.get() });
   const session = useSession();
   const qc = useQueryClient();
-  const nav = useNavigate();
+  const signOut = useSignOut();
   const notify = useUi((s) => s.notify);
   const docWidth = useUi((s) => s.docWidth);
   const toggleDocWidth = useUi((s) => s.toggleDocWidth);
@@ -97,13 +97,8 @@ export default function SettingsPage() {
   });
 
   async function logout() {
-    const r = await authApi.logout();
-    if ("error" in r) {
-      notify("error", "Logout failed");
-      return;
-    }
-    qc.removeQueries();
-    await nav("/login", { replace: true });
+    const r = await signOut();
+    if ("error" in r) notify("error", "Logout failed");
   }
 
   return (

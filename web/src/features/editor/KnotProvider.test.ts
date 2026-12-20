@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 
+import { onSessionSuspected } from "../../lib/sessionSignal";
 import { FakeSocket, syncMsg } from "../../test/fakeSocket";
 
 import pendingHandshake from "./__fixtures__/pendingHandshake.json";
@@ -243,6 +244,24 @@ describe("KnotProvider close codes", () => {
     vi.advanceTimersByTime(31_000);
     expect(FakeSocket.all).toHaveLength(2);
     p.destroy();
+  });
+
+  // An upgrade refused with a 401 looks like any lost network (1006): the
+  // socket closes without having opened.
+  it("suspects the session once a socket closes without having opened", () => {
+    const suspected = vi.fn();
+    const stop = onSessionSuspected(suspected);
+    const p = new KnotProvider({ url: "ws://x/collab", doc: new Y.Doc() });
+    FakeSocket.all.at(-1)!.open();
+
+    FakeSocket.all.at(-1)!.drop();
+    expect(suspected).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(31_000);
+    FakeSocket.all.at(-1)!.drop();
+    expect(suspected).toHaveBeenCalledTimes(1);
+    p.destroy();
+    stop();
   });
 });
 
