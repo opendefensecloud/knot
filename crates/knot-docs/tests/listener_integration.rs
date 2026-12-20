@@ -258,27 +258,12 @@ fn recording_hooks() -> (
     (hooks, invalidated_ids, invalidate_all_calls)
 }
 
-/// Wait until the listener has subscribed (again): a NOTIFY sent before
-/// that is lost.
-async fn wait_for_listener(pool: &sqlx::PgPool) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let listening: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM pg_stat_activity \
-             WHERE datname = current_database() AND query ILIKE 'LISTEN%acl_invalidate%'",
-        )
-        .fetch_one(pool)
-        .await
-        .unwrap();
-        if listening > 0 {
-            return;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the ACL listener never subscribed"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+/// Wait until the listener has started: it has subscribed (a NOTIFY sent
+/// before that is lost) and then invalidated everything once, as it does on
+/// every start. Without the second wait, a test that counts
+/// `on_invalidate_all` calls can take that one for the one it caused.
+async fn wait_for_listener(invalidate_all_calls: &AtomicUsize) {
+    wait_for_invalidate_all(invalidate_all_calls, 0).await;
 }
 
 /// Wait until `on_invalidate_all` has run more than `previous_calls` times.
@@ -336,7 +321,7 @@ async fn lost_connection_evicts_all_and_rechecks_every_socket() {
         Arc::new(PgDocStore::new(pool.clone())),
         hooks,
     );
-    wait_for_listener(&pool).await;
+    wait_for_listener(&invalidate_all_calls).await;
     assert_eq!(
         cache
             .effective_role(workspace_id, doc_id, member_id, None)
@@ -388,7 +373,7 @@ async fn failed_descendant_walk_rechecks_every_socket() {
         Arc::new(PgDocStore::new(closed_pool)),
         hooks,
     );
-    wait_for_listener(&pool).await;
+    wait_for_listener(&invalidate_all_calls).await;
     let calls_before_restrict = invalidate_all_calls.load(Ordering::SeqCst);
 
     let mut tx = pool.begin().await.unwrap();
@@ -419,7 +404,7 @@ async fn role_change_evicts_all_and_rechecks_every_socket() {
         Arc::new(PgDocStore::new(pool.clone())),
         hooks,
     );
-    wait_for_listener(&pool).await;
+    wait_for_listener(&invalidate_all_calls).await;
     assert_eq!(
         cache
             .effective_role(workspace_id, doc_id, member_id, None)
@@ -456,7 +441,7 @@ async fn malformed_payload_rechecks_every_socket() {
         Arc::new(PgDocStore::new(pool.clone())),
         hooks,
     );
-    wait_for_listener(&pool).await;
+    wait_for_listener(&invalidate_all_calls).await;
     let calls_before_payload = invalidate_all_calls.load(Ordering::SeqCst);
 
     sqlx::query("SELECT pg_notify('acl_invalidate', 'not-a-doc-id')")
