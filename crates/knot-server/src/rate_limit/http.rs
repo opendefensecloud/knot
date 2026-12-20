@@ -508,6 +508,7 @@ mod tests {
             // the compute permits instead (Rulings).
             (Method::GET, "/api/docs/{id}/history/entries/{eid}/view"),
             (Method::GET, "/api/search"),
+            (Method::GET, "/api/graph"),
             (Method::GET, "/api/short-links/{code}"),
             (Method::GET, "/api/healthz"),
             (Method::GET, "/api/readyz"),
