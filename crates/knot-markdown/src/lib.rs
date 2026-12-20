@@ -4,6 +4,7 @@ pub mod callout;
 pub mod from_markdown;
 #[cfg(feature = "legacy-compat")]
 pub mod legacy;
+pub mod links;
 pub mod normalise;
 pub mod remap;
 pub mod schema;
