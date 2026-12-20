@@ -11,7 +11,10 @@ export type GraphData = {
   retry: () => void;
 };
 
-const FRESH = { refetchOnMount: "always", refetchOnWindowFocus: true } as const;
+const FRESH = {
+  refetchOnMount: "always",
+  refetchOnWindowFocus: "always",
+} as const;
 
 /** The page graph: the doc list plus the link pairs, refetched whenever the
  *  view opens so links added since are shown. */

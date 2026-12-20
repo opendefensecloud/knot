@@ -149,12 +149,8 @@ describe("useGraphData", () => {
 
   it("refetches on window focus", async () => {
     const fetchStub = stubFetch(() => 200);
-    // Focus only refetches stale data, so make it stale at once here.
-    const staleClient = new QueryClient({
-      defaultOptions: { queries: { retry: false, staleTime: 0 } },
-    });
     const { result } = renderHook(() => useGraphData(), {
-      wrapper: wrapperFor(staleClient),
+      wrapper: wrapperFor(newClient()),
     });
     await waitFor(() => expect(result.current.status).toBe("ready"));
     const graphBefore = callsTo(fetchStub, "/api/graph");
