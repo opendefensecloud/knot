@@ -8,6 +8,29 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 
 ## [Unreleased]
 
+### Security
+- Dependency updates for open advisories. None is known to be exploitable in
+  a running knot server:
+  - vite 7.3.8 (CVE-2026-140097, critical): anyone who could reach a Vite
+    development server exposed to the network could run code on it. This
+    affects only people developing knot who start it with `--host`.
+  - semver 6.3.2 and 7.8.6 (GHSA-rfgr-cjwv-66j6), build and lint tools only.
+  - pnpm 11.29.1 (GHSA-vhr2-359g-qgjm, high): a manipulated lockfile could
+    run code while installing the web app's packages. Build and development
+    only.
+  - rust-s3 0.39, which brings quick-xml 0.41 (RUSTSEC-2026-0194 and -0195).
+    knot was not affected: none of the S3 calls it makes parse XML answers.
+  - ecdsa 0.17.1 and serde 1.0.230 replace withdrawn releases. The ecdsa fix
+    concerns P-521 keys, which knot's OIDC sign-in does not use.
+  - The chart's `helm test` pod uses curl 8.24.0.
+
+### Changed
+- With the S3 blob backend, a request now fails after 60 seconds instead of
+  waiting without a limit, and uploads, copies and deletes are no longer
+  retried once after a dropped connection (reads still are). On EKS, a pod
+  with a Pod Identity association now uses that role before the node's role.
+  All three come with rust-s3 0.39.
+
 ## [0.13.0] - 2026-12-18
 
 A web app release: a new sidebar with Pages, Inbox and Tasks tabs that
