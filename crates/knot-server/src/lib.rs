@@ -87,6 +87,8 @@ pub struct AppState {
     pub boards: Option<Arc<dyn knot_storage::BoardStore>>,
     pub board_rooms: Option<Arc<knot_crdt::BoardRooms>>,
     pub tasks: Option<Arc<dyn knot_storage::TaskStore>>,
+    /// Links between pages, for the page graph.
+    pub links: Option<Arc<dyn knot_storage::LinkStore>>,
     pub notifications: Option<Arc<dyn NotificationStore>>,
     /// The pages each user starred.
     pub favorites: Option<Arc<dyn knot_storage::FavoriteStore>>,
@@ -191,6 +193,7 @@ impl AppState {
             boards: None,
             board_rooms: None,
             tasks: None,
+            links: None,
             notifications: None,
             favorites: None,
             contributors: None,
@@ -253,6 +256,8 @@ impl AppState {
             Arc::new(knot_storage::PgBoardStore::new(pool.clone()));
         let tasks: Arc<dyn knot_storage::TaskStore> =
             Arc::new(knot_storage::PgTaskStore::new(pool.clone()));
+        let links: Arc<dyn knot_storage::LinkStore> =
+            Arc::new(knot_storage::PgLinkStore::new(pool.clone()));
         let notifications: Arc<dyn NotificationStore> =
             Arc::new(PgNotificationStore::new(pool.clone()));
         let favorites: Arc<dyn knot_storage::FavoriteStore> =
@@ -288,6 +293,7 @@ impl AppState {
             boards: Some(boards),
             board_rooms: None,
             tasks: Some(tasks),
+            links: Some(links),
             notifications: Some(notifications),
             favorites: Some(favorites),
             contributors: Some(contributors),
