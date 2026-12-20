@@ -1,5 +1,9 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -70,6 +74,7 @@ const callsTo = (fetchStub: ReturnType<typeof stubFetch>, suffix: string) =>
 
 afterEach(() => {
   cleanup();
+  focusManager.setFocused(undefined);
   vi.unstubAllGlobals();
 });
 
@@ -99,10 +104,87 @@ describe("useGraphData", () => {
     const docsBefore = callsTo(fetchStub, "/api/docs");
     const graphBefore = callsTo(fetchStub, "/api/graph");
     graphStatus = 200;
-    result.current.retry();
+    act(() => result.current.retry());
     await waitFor(() => expect(result.current.status).toBe("ready"));
     expect(callsTo(fetchStub, "/api/docs")).toBe(docsBefore + 1);
     expect(callsTo(fetchStub, "/api/graph")).toBe(graphBefore + 1);
+  });
+
+  it("retry shows loading while the refetch is in flight, then ready", async () => {
+    let resolveGraph: (response: Response) => void = () => {};
+    let graphCalls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: string) => {
+        if (input.endsWith("/api/docs"))
+          return Promise.resolve(json([doc("a"), doc("b")]));
+        if (input.endsWith("/api/graph")) {
+          graphCalls += 1;
+          if (graphCalls === 1)
+            return Promise.resolve(
+              json(
+                { error: { code: "internal", message: "boom", details: {} } },
+                500,
+              ),
+            );
+          return new Promise<Response>((resolve) => {
+            resolveGraph = resolve;
+          });
+        }
+        return Promise.resolve(json({}, 404));
+      }),
+    );
+    const { result } = renderHook(() => useGraphData(), {
+      wrapper: wrapperFor(newClient()),
+    });
+    await waitFor(() => expect(result.current.status).toBe("error"));
+    act(() => result.current.retry());
+    await waitFor(() => expect(result.current.status).toBe("loading"));
+    expect(result.current.graph).toBeNull();
+    act(() => {
+      resolveGraph(json({ links: [["a", "b"]] }));
+    });
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+  });
+
+  it("refetches on window focus", async () => {
+    const fetchStub = stubFetch(() => 200);
+    // Focus only refetches stale data, so make it stale at once here.
+    const staleClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 0 } },
+    });
+    const { result } = renderHook(() => useGraphData(), {
+      wrapper: wrapperFor(staleClient),
+    });
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+    const graphBefore = callsTo(fetchStub, "/api/graph");
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await waitFor(() =>
+      expect(callsTo(fetchStub, "/api/graph")).toBeGreaterThan(graphBefore),
+    );
+  });
+
+  it("a malformed /api/graph body is an error", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: string) =>
+        Promise.resolve(
+          input.endsWith("/api/docs")
+            ? json([doc("a")])
+            : input.endsWith("/api/graph")
+              ? json({ links: "nope" })
+              : json({}, 404),
+        ),
+      ),
+    );
+    const { result } = renderHook(() => useGraphData(), {
+      wrapper: wrapperFor(newClient()),
+    });
+    await waitFor(() => expect(result.current.status).toBe("error"));
+    expect(result.current.graph).toBeNull();
   });
 
   it("refetches on mount even with fresh cache", async () => {

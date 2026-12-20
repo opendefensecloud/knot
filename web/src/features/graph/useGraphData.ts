@@ -52,6 +52,10 @@ export function useGraphData(): GraphData {
     void refetchLinks();
   };
 
+  const refetching = docsQuery.isFetching || linksQuery.isFetching;
+  // A failure stays visible only once the refetch has settled, so Retry and a
+  // reopened view show progress instead of the stale error.
+  if (failed && refetching) return { status: "loading", graph: null, retry };
   if (failed) return { status: "error", graph: null, retry };
   if (graph) return { status: "ready", graph, retry };
   return { status: "loading", graph: null, retry };
