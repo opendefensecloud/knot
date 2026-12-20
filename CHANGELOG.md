@@ -8,9 +8,18 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-20
+
+A security maintenance release: dependency updates for open advisories,
+none known to be exploitable in a running knot server. knot is not affected
+by the Node.js flaw CVE-2026-143945, as the server contains no Node.js.
+If knot stores files in S3, read the change below before you upgrade.
+No database migrations and no web app changes: upgrading is a plain
+rollout, and nobody needs to reload.
+
 ### Security
 - Dependency updates for open advisories. None is known to be exploitable in
-  a running knot server:
+  a running knot server (#135):
   - vite 7.3.8 (CVE-2026-140097, critical): anyone who could reach a Vite
     development server exposed to the network could run code on it. This
     affects only people developing knot who start it with `--host`.
@@ -29,7 +38,7 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
   waiting without a limit, and uploads, copies and deletes are no longer
   retried once after a dropped connection (reads still are). On EKS, a pod
   with a Pod Identity association now uses that role before the node's role.
-  All three come with rust-s3 0.39.
+  All three come with rust-s3 0.39. (#135)
 
 ## [0.13.0] - 2026-12-18
 
@@ -2199,7 +2208,8 @@ First tagged release. Feature-complete for single-workspace teams.
 - Helm chart with migrate hook, NetworkPolicy, ServiceMonitor, PrometheusRule,
   and multi-arch (amd64 + arm64) scratch image.
 
-[Unreleased]: https://github.com/opendefensecloud/knot/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/opendefensecloud/knot/compare/v0.13.1...HEAD
+[0.13.1]: https://github.com/opendefensecloud/knot/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/opendefensecloud/knot/compare/v0.12.1...v0.13.0
 [0.12.1]: https://github.com/opendefensecloud/knot/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/opendefensecloud/knot/compare/v0.11.0...v0.12.0
