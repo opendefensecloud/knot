@@ -4,6 +4,9 @@
 //! `require_session` and `csrf`). Cookie sessions carry no [`ApiPrincipal`]
 //! and are not scope-limited.
 //!
+//! `/api/mcp` is merged outside this layer too. It takes API keys only, and its
+//! tools call the routes inside, where this check runs for each call.
+//!
 //! The health routes (`/api/healthz`, `/api/readyz`, `/api/version`) are merged
 //! separately in `lib.rs`, outside this layer, so they need no scope. They are
 //! still behind the session loader, so a broken or stale Bearer gets a 401
@@ -194,6 +197,9 @@ pub const SUBTREE_OK: &[(Method, &str)] = &[
     (Method::GET, "/api/boards/{id}/svg"),
     (Method::PUT, "/api/boards/{id}/svg"),
     (Method::GET, "/api/short-links/{code}"),
+    // Outside the scope layer: each tool call is a request to one of the
+    // routes of this list, checked there.
+    (Method::POST, "/api/mcp"),
     // Filtered by Visibility or the doc ACL; every row has a doc.
     (Method::GET, "/api/docs"),
     (Method::POST, "/api/docs"),

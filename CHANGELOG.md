@@ -12,6 +12,13 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 - The database work one search can cause is now bounded: search uses only the
   first 8 parts of a query, however they are joined ("kube-proxy" has two).
 
+### Added
+- AI agents can use knot as shared memory: knot is now an MCP server at
+  `/api/mcp`. With an API key, an agent such as Claude Code can search,
+  browse and read pages, create them, append to them and comment. It can't
+  replace, move or delete content, and it reaches only what its key does.
+  Setup: docs/mcp.md.
+
 ### Fixed
 - Search finds words with umlauts and other non-English letters
   ("Schlüssel"), and words with hyphens, dots or slashes ("kube-proxy",

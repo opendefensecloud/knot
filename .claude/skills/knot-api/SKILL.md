@@ -12,6 +12,8 @@ knot (github.com/opendefensecloud/knot) has **no OpenAPI spec**. Every `/api/*` 
 - **API key** (best for scripts, CI and AI agents): `Authorization: Bearer knot_…`. No cookie, no CSRF header. Works on `/api/*` only. See [API keys](#api-keys).
 - **Session cookie** (`sid`) minted by `POST /auth/login`. Unsafe methods (POST/PUT/PATCH/DELETE) additionally need the CSRF double-submit header: send the value of the `csrf` cookie as `X-CSRF-Token`. GET/HEAD need only the cookie. Everything outside `/api/` (`/auth/*`, the `/collab/*` websocket, `/p/*`) is cookie-only.
 
+An agent that speaks MCP can use `POST /api/mcp` with an API key instead of these recipes: search, browse, read, create, append, comment (`docs/mcp.md`).
+
 ## API keys
 
 A key acts as the user (or bot) it belongs to, in that user's workspace, with that user's page access, narrowed by the key's scopes.
