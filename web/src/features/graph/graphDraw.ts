@@ -29,7 +29,8 @@ function characters(text: string): string[] {
 export function labelText(node: Pick<GraphNode, "title" | "icon">): string {
   const trimmed = node.title.trim();
   const parts = characters(trimmed === "" ? "Untitled" : trimmed);
-  const title = parts.length > LABEL_MAX ? `${parts.slice(0, LABEL_MAX).join("")}…` : parts.join("");
+  const title =
+    parts.length > LABEL_MAX ? `${parts.slice(0, LABEL_MAX).join("").trimEnd()}…` : parts.join("");
   return node.icon ? `${node.icon} ${title}` : title;
 }
 
@@ -40,6 +41,22 @@ export function sectionColours(graph: Graph): ReadonlyMap<string, number> {
     if (!colours.has(section)) colours.set(section, colours.size % GRAPH_PALETTE_SIZE);
   }
   return colours;
+}
+
+/** The palette index of every section in `graph`. A supplied map (the
+ *  whole workspace's `sectionColours`) wins, so a section keeps its colour in
+ *  any subgraph; a section it lacks cycles on after the known ones. Without
+ *  a map, the graph's own order decides. */
+export function resolveSectionColours(
+  graph: Graph,
+  colours?: ReadonlyMap<string, number>,
+): ReadonlyMap<string, number> {
+  if (!colours) return sectionColours(graph);
+  const resolved = new Map(colours);
+  for (const { section } of graph.nodes) {
+    if (!resolved.has(section)) resolved.set(section, resolved.size % GRAPH_PALETTE_SIZE);
+  }
+  return resolved;
 }
 
 export type GraphTheme = {

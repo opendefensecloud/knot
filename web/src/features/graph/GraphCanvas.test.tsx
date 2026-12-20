@@ -1,0 +1,312 @@
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { createRef, type Ref } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { Graph, GraphEdge, GraphNode } from "./buildGraph";
+import { GraphCanvas, type GraphCanvasHandle } from "./GraphCanvas";
+import { useGraphSimulation, type GraphSimulation } from "./useGraphSimulation";
+
+function graphOf(ids: string[], links: [string, string][]): Graph {
+  const degree = new Map<string, number>();
+  for (const [source, target] of links) {
+    degree.set(source, (degree.get(source) ?? 0) + 1);
+    degree.set(target, (degree.get(target) ?? 0) + 1);
+  }
+  const nodes = ids.map<GraphNode>((id) => ({
+    id,
+    title: id,
+    icon: null,
+    parentId: null,
+    section: id,
+    degree: degree.get(id) ?? 0,
+  }));
+  const edges = links.map<GraphEdge>(([source, target]) => ({ source, target }));
+  return { nodes, edges, byId: new Map(nodes.map((node) => [node.id, node])) };
+}
+
+const FIVE = graphOf(
+  ["a", "b", "c", "d", "e"],
+  [
+    ["a", "b"],
+    ["a", "c"],
+    ["b", "d"],
+    ["c", "e"],
+  ],
+);
+const NO_EDGES: GraphEdge[] = [];
+
+type ProbeProps = {
+  graph: Graph;
+  pinnedId?: string | null;
+  reducedMotion?: boolean;
+  onTick?: () => void;
+  capture: (simulation: GraphSimulation) => void;
+};
+
+function Probe({ graph, pinnedId = null, reducedMotion = true, onTick = () => {}, capture }: ProbeProps) {
+  const simulation = useGraphSimulation(graph, NO_EDGES, { pinnedId, reducedMotion, onTick });
+  capture(simulation);
+  return null;
+}
+
+function renderProbe(props: Omit<ProbeProps, "capture">) {
+  let latest: GraphSimulation | null = null;
+  const capture = (simulation: GraphSimulation) => {
+    latest = simulation;
+  };
+  const view = render(<Probe {...props} capture={capture} />);
+  return {
+    simulation: () => latest!,
+    rerender: (next: Omit<ProbeProps, "capture">) => view.rerender(<Probe {...next} capture={capture} />),
+    unmount: view.unmount,
+  };
+}
+
+function snapshot(positions: ReadonlyMap<string, { x: number; y: number }>) {
+  return new Map([...positions].map(([id, { x, y }]) => [id, { x, y }]));
+}
+
+function stubReducedMotion(matches: boolean) {
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn((query: string) => ({
+      matches: matches && query === "(prefers-reduced-motion: reduce)",
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })),
+  );
+}
+
+type CanvasProps = Partial<Parameters<typeof GraphCanvas>[0]> & { ref?: Ref<GraphCanvasHandle> };
+
+function renderCanvas(props: CanvasProps = {}) {
+  const onSelect = vi.fn();
+  const onOpen = vi.fn();
+  const element = (next: CanvasProps) => (
+    <GraphCanvas
+      graph={FIVE}
+      selectedId={null}
+      onSelect={onSelect}
+      onOpen={onOpen}
+      ariaLabel="Graph of 5 pages and 4 links"
+      {...next}
+    />
+  );
+  const view = render(element(props));
+  return { onSelect, onOpen, rerender: (next: CanvasProps) => view.rerender(element(next)) };
+}
+
+type FrameQueue = Map<number, FrameRequestCallback>;
+
+/** Animation frames that run only when `drain` says so. */
+function queueFrames(): FrameQueue {
+  const pending: FrameQueue = new Map();
+  let nextId = 0;
+  vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+    pending.set(++nextId, callback);
+    return nextId;
+  });
+  vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+    pending.delete(id);
+  });
+  return pending;
+}
+
+/** Runs queued frames in order until none is left (at most 1000); returns how many ran. */
+function drain(pending: FrameQueue): number {
+  let frames = 0;
+  while (pending.size > 0 && frames < 1000) {
+    const [id, callback] = pending.entries().next().value!;
+    pending.delete(id);
+    act(() => callback(0));
+    frames++;
+  }
+  return frames;
+}
+
+beforeEach(() => {
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("GraphCanvas", () => {
+  it("renders a labelled img canvas and survives a null context", () => {
+    renderCanvas();
+    const canvas = screen.getByRole("img", { name: "Graph of 5 pages and 4 links" });
+    expect(canvas.tagName).toBe("CANVAS");
+    expect(canvas).toHaveAttribute("tabindex", "0");
+  });
+
+  it("reduced motion settles every node to a finite position without animation frames", () => {
+    stubReducedMotion(true);
+    const requestFrame = vi.spyOn(window, "requestAnimationFrame");
+    const onTick = vi.fn();
+    renderCanvas();
+    const probe = renderProbe({ graph: FIVE, reducedMotion: window.matchMedia("(prefers-reduced-motion: reduce)").matches, onTick });
+    const { positions } = probe.simulation();
+    expect(positions.size).toBe(5);
+    for (const { x, y } of positions.values()) {
+      expect(Number.isFinite(x)).toBe(true);
+      expect(Number.isFinite(y)).toBe(true);
+    }
+    expect(onTick).toHaveBeenCalledTimes(1);
+    expect(requestFrame).not.toHaveBeenCalled();
+  });
+
+  it("pinned centre stays at 0,0", () => {
+    const probe = renderProbe({ graph: FIVE, pinnedId: "c" });
+    expect(snapshot(probe.simulation().positions).get("c")).toEqual({ x: 0, y: 0 });
+    act(() => {
+      probe.simulation().drag("c", 50, 50, "start");
+      probe.simulation().drag("c", 80, 80, "end");
+    });
+    expect(snapshot(probe.simulation().positions).get("c")).toEqual({ x: 0, y: 0 });
+  });
+
+  it("find returns the nearest node within radius", () => {
+    const probe = renderProbe({ graph: FIVE });
+    const { positions, find } = probe.simulation();
+    const target = positions.get("d")!;
+    expect(find(target.x + 1, target.y - 1, 5)).toBe("d");
+    expect(find(target.x + 10_000, target.y, 5)).toBeNull();
+  });
+
+  it("zoomBy, fit and centreOn don't throw without a context", () => {
+    const ref = createRef<GraphCanvasHandle>();
+    renderCanvas({ ref });
+    expect(ref.current).not.toBeNull();
+    act(() => {
+      ref.current!.zoomBy(1.5);
+      ref.current!.zoomBy(0.5);
+      ref.current!.fit();
+      ref.current!.centreOn("a");
+      ref.current!.centreOn("missing");
+    });
+  });
+
+  it("a dragged node stays pinned where it was dropped", () => {
+    const probe = renderProbe({ graph: FIVE });
+    act(() => {
+      probe.simulation().drag("e", 200, -120, "start");
+      probe.simulation().drag("e", 240, -150, "move");
+      probe.simulation().drag("e", 250, -160, "end");
+    });
+    expect(snapshot(probe.simulation().positions).get("e")).toEqual({ x: 250, y: -160 });
+  });
+
+  it("a refetch with the same pages and links keeps every position and schedules no frame", () => {
+    const pending = queueFrames();
+    const probe = renderProbe({ graph: FIVE, reducedMotion: false });
+    drain(pending);
+    const before = snapshot(probe.simulation().positions);
+    const refetched = graphOf(
+      ["a", "b", "c", "d", "e"],
+      [
+        ["c", "e"],
+        ["b", "d"],
+        ["a", "c"],
+        ["a", "b"],
+      ],
+    );
+    probe.rerender({ graph: refetched, reducedMotion: false });
+    expect(snapshot(probe.simulation().positions)).toEqual(before);
+    expect(pending.size).toBe(0);
+  });
+
+  it("a new page keeps the old positions, starts beside its neighbour and reheats", () => {
+    const requestFrame = vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 7);
+    const cancelFrame = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+    const probe = renderProbe({ graph: FIVE, reducedMotion: false });
+    const before = snapshot(probe.simulation().positions);
+    requestFrame.mockClear();
+
+    const grown = graphOf(
+      ["a", "b", "c", "d", "e", "f"],
+      [
+        ["a", "b"],
+        ["a", "c"],
+        ["b", "d"],
+        ["c", "e"],
+        ["e", "f"],
+      ],
+    );
+    probe.rerender({ graph: grown, reducedMotion: false });
+    const after = snapshot(probe.simulation().positions);
+    for (const [id, position] of before) expect(after.get(id)).toEqual(position);
+    const added = after.get("f")!;
+    const neighbour = after.get("e")!;
+    expect(Math.hypot(added.x - neighbour.x, added.y - neighbour.y)).toBeLessThan(30);
+    expect(requestFrame).toHaveBeenCalledTimes(1);
+
+    cancelFrame.mockClear();
+    probe.unmount();
+    expect(cancelFrame).toHaveBeenCalledWith(7);
+  });
+
+  it("animation stops once the layout cools, leaving no frame behind", () => {
+    const pending = queueFrames();
+    const onTick = vi.fn();
+    renderProbe({ graph: FIVE, reducedMotion: false, onTick });
+    const frames = drain(pending);
+    expect(pending.size).toBe(0);
+    expect(frames).toBeGreaterThan(10);
+    expect(frames).toBeLessThan(1000);
+    expect(onTick).toHaveBeenCalledTimes(frames);
+  });
+
+  describe("pointer and keyboard", () => {
+    // Without layout (jsdom) the view transform is the identity, so screen
+    // 0,0 is graph 0,0, where the pinned centre sits.
+    const SOLO = graphOf(["a", "b"], []);
+
+    it("a click selects, a click on the selection opens, Ctrl/Cmd-click opens in a new tab", () => {
+      stubReducedMotion(true);
+      const view = renderCanvas({ graph: SOLO, centreId: "a" });
+      const canvas = screen.getByRole("img");
+      fireEvent.pointerDown(canvas, { clientX: 1, clientY: 1, button: 0, pointerId: 1 });
+      fireEvent.pointerUp(canvas, { clientX: 2, clientY: 1, button: 0, pointerId: 1 });
+      expect(view.onSelect).toHaveBeenCalledWith("a");
+
+      view.rerender({ graph: SOLO, centreId: "a", selectedId: "a" });
+      fireEvent.pointerDown(canvas, { clientX: 0, clientY: 0, button: 0, pointerId: 1 });
+      fireEvent.pointerUp(canvas, { clientX: 0, clientY: 0, button: 0, pointerId: 1 });
+      expect(view.onOpen).toHaveBeenLastCalledWith("a", false);
+
+      fireEvent.pointerDown(canvas, { clientX: 0, clientY: 0, button: 0, pointerId: 1, ctrlKey: true });
+      fireEvent.pointerUp(canvas, { clientX: 0, clientY: 0, button: 0, pointerId: 1, ctrlKey: true });
+      expect(view.onOpen).toHaveBeenLastCalledWith("a", true);
+      fireEvent.pointerDown(canvas, { clientX: 0, clientY: 0, button: 0, pointerId: 1, metaKey: true });
+      fireEvent.pointerUp(canvas, { clientX: 0, clientY: 0, button: 0, pointerId: 1, metaKey: true });
+      expect(view.onOpen).toHaveBeenCalledTimes(3);
+    });
+
+    it("a click on the background clears the selection; a drag there does not", () => {
+      stubReducedMotion(true);
+      const view = renderCanvas({ graph: SOLO, centreId: "a", selectedId: "a" });
+      const canvas = screen.getByRole("img");
+      fireEvent.pointerDown(canvas, { clientX: 5000, clientY: 5000, button: 0, pointerId: 1 });
+      fireEvent.pointerUp(canvas, { clientX: 5040, clientY: 5000, button: 0, pointerId: 1 });
+      expect(view.onSelect).not.toHaveBeenCalled();
+      fireEvent.pointerDown(canvas, { clientX: 5000, clientY: 5000, button: 0, pointerId: 1 });
+      fireEvent.pointerUp(canvas, { clientX: 5001, clientY: 5000, button: 0, pointerId: 1 });
+      expect(view.onSelect).toHaveBeenCalledWith(null);
+    });
+
+    it("Enter with a selection opens it", () => {
+      stubReducedMotion(true);
+      const view = renderCanvas({ graph: SOLO, selectedId: null });
+      const canvas = screen.getByRole("img");
+      fireEvent.keyDown(canvas, { key: "Enter" });
+      expect(view.onOpen).not.toHaveBeenCalled();
+      view.rerender({ graph: SOLO, selectedId: "b" });
+      fireEvent.keyDown(canvas, { key: "Enter" });
+      expect(view.onOpen).toHaveBeenCalledWith("b", false);
+    });
+  });
+});

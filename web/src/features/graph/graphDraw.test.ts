@@ -8,6 +8,7 @@ import {
   labelText,
   nodeRadius,
   readGraphTheme,
+  resolveSectionColours,
   sectionColours,
   useGraphTheme,
 } from "./graphDraw";
@@ -39,6 +40,11 @@ describe("labelText", () => {
     expect(labelText({ title: "b".repeat(32), icon: null })).toBe("b".repeat(32));
   });
 
+  it("drops the space before the ellipsis when the cut lands on one", () => {
+    const title = `${"w".repeat(31)} rest of the title`;
+    expect(labelText({ title, icon: null })).toBe(`${"w".repeat(31)}…`);
+  });
+
   it("never splits an emoji when truncating", () => {
     const family = "👨‍👩‍👧"; // one grapheme, eight UTF-16 code units
     const label = labelText({ title: `${"x".repeat(31)}${family}${family}`, icon: null });
@@ -60,6 +66,25 @@ describe("sectionColours", () => {
     expect(colours.get("s8")).toBe(0);
     expect(colours.get("s9")).toBe(1);
     expect(GRAPH_PALETTE_SIZE).toBe(8);
+  });
+});
+
+describe("resolveSectionColours", () => {
+  const nodes = ["s0", "s1", "s2", "s3"].map((section) => node(`page-${section}`, section));
+  const fullGraph: Graph = { nodes, edges: [], byId: new Map(nodes.map((n) => [n.id, n])) };
+  const subNodes = [nodes[2]!, node("stray", "s9")];
+  const subgraph: Graph = { nodes: subNodes, edges: [], byId: new Map(subNodes.map((n) => [n.id, n])) };
+
+  it("keeps a node's colour index in a subgraph when the workspace map is supplied", () => {
+    const workspace = sectionColours(fullGraph);
+    const resolved = resolveSectionColours(subgraph, workspace);
+    expect(resolved.get("s2")).toBe(workspace.get("s2"));
+    expect(resolved.get("s2")).toBe(2);
+    expect(resolved.get("s9")).toBe(4);
+  });
+
+  it("falls back to the subgraph's own order without a map", () => {
+    expect(resolveSectionColours(subgraph).get("s2")).toBe(0);
   });
 });
 
