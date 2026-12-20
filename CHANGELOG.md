@@ -21,6 +21,12 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 - `POST /api/docs/{id}/markdown` in `append` mode, the default, always adds
   the content at the end of the page. It used to land before or after the
   existing content at random.
+- The web app notices when your session has ended, for example because it
+  expired. It kept showing pages as if you were signed in and accepted edits
+  that were never saved. It now opens the login page, says that the session
+  has ended, and returns you to the same page after you sign in. (#134)
+- Signing out and then in as someone else in the same tab no longer shows the
+  previous user's name and role until a reload. (#134)
 
 ## [0.13.1] - 2026-12-20
 

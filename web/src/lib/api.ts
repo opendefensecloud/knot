@@ -1,4 +1,5 @@
 import { readCookie } from "./csrf";
+import { suspectSessionEnded } from "./sessionSignal";
 
 export type ApiError = {
   code: string;
@@ -106,6 +107,9 @@ export async function apiFetch<T>(path: string, opts: Opts = {}): Promise<ApiRes
       data = text;
     }
   }
+  // Under /auth/ a 401 is an answer (a wrong password, the session check
+  // itself); anywhere else it means the request had no live session.
+  if (res.status === 401 && !path.startsWith("/auth/")) suspectSessionEnded();
   if (!res.ok) return { error: apiErrorFrom(res.status, data) };
   const parsed = opts.parser ? opts.parser(data) : data;
   return { ok: parsed as T };

@@ -17,6 +17,8 @@
 import * as Y from "yjs";
 import { Awareness, encodeAwarenessUpdate, applyAwarenessUpdate } from "y-protocols/awareness";
 
+import { suspectSessionEnded } from "../../lib/sessionSignal";
+
 const MSG_SYNC = 0;
 const MSG_AWARENESS = 1;
 const SYNC_STEP_1 = 0;
@@ -97,7 +99,9 @@ export class BoardProvider {
     const ws = new WebSocket(this.url);
     ws.binaryType = "arraybuffer";
     this.ws = ws;
+    let opened = false;
     ws.onopen = () => {
+      opened = true;
       this.reconnectAttempt = 0;
       this.setStatus("connected");
       const sv = Y.encodeStateVector(this.doc);
@@ -126,6 +130,9 @@ export class BoardProvider {
         return;
       }
       this.setStatus("offline");
+      // The browser hides why an upgrade was refused: a 401 for an ended
+      // session looks like a lost network.
+      if (!opened) suspectSessionEnded();
       this.scheduleReconnect();
     };
     ws.onerror = () => {

@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
-import { authApi } from "../auth/session.api";
+import { useSignOut } from "../auth/useSignOut";
 import { docsApi } from "../features/docs/docs.api";
 import { markDocEditMode } from "../features/docs/editMode";
 import { useViewport } from "../hooks/useViewport";
@@ -35,6 +35,7 @@ export function CommandPalette() {
   const close = useUi((s) => s.closePalette);
   const togglePalette = useUi((s) => s.togglePalette);
   const nav = useNavigate();
+  const signOut = useSignOut();
   const loc = useLocation();
   const activeDocId = loc.pathname.match(/^\/doc\/([^/]+)/)?.[1];
   const qc = useQueryClient();
@@ -157,14 +158,14 @@ export function CommandPalette() {
         label: "Sign out",
         kind: "action",
         run: async () => {
-          await authApi.logout();
           close();
-          void nav("/login", { replace: true });
+          const r = await signOut();
+          if ("error" in r) useUi.getState().notify("error", "Logout failed");
         },
       },
     ];
     return [...docActions, ...navActions];
-  }, [visibleHits, close, nav, qc, activeDocId]);
+  }, [visibleHits, close, nav, signOut, qc, activeDocId]);
 
   // Filter static nav/action items by query substring; doc hits come from the server.
   const filtered = useMemo(() => {
