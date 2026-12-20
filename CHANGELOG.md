@@ -8,26 +8,41 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-20
+
+knot can now be shared memory for AI agents: they connect over MCP to
+search, read and add pages. Search also finds words with umlauts and
+hyphens, and the web app notices when your session has ended.
+Upgrading is recommended for every instance: one search by a signed-in user
+or an API key could use so much memory that the database stopped. See
+Security below.
+
+No database migrations: upgrading is a plain rollout. People get the web app
+fixes once they reload.
+
 ### Security
-- The database work one search can cause is now bounded: search uses only the
+- The database work one search can cause is now bounded. A very long query
+  of joined-up words could make Postgres run out of memory, which stopped
+  knot for everyone until the database was back. Search now uses only the
   first 8 parts of a query, however they are joined ("kube-proxy" has two).
+  (#139)
 
 ### Added
 - AI agents can use knot as shared memory: knot is now an MCP server at
   `/api/mcp`. With an API key, an agent such as Claude Code can search,
   browse and read pages, create them, append to them and comment. It can't
   replace, move or delete content, and it reaches only what its key does.
-  Setup: docs/mcp.md.
+  Setup: docs/mcp.md. (#140)
 
 ### Fixed
 - Search finds words with umlauts and other non-English letters
   ("Schlüssel"), and words with hyphens, dots or slashes ("kube-proxy",
   "v1.31", "deploy/values.yaml"), also when the page spells them without
   ("front-end" finds "Frontend"). knot cut these characters out of the query,
-  so one such word made the whole search come back empty.
+  so one such word made the whole search come back empty. (#139)
 - `POST /api/docs/{id}/markdown` in `append` mode, the default, always adds
   the content at the end of the page. It used to land before or after the
-  existing content at random.
+  existing content at random. (#139)
 - The web app notices when your session has ended, for example because it
   expired. It kept showing pages as if you were signed in and accepted edits
   that were never saved. It now opens the login page, says that the session
@@ -2253,7 +2268,8 @@ First tagged release. Feature-complete for single-workspace teams.
 - Helm chart with migrate hook, NetworkPolicy, ServiceMonitor, PrometheusRule,
   and multi-arch (amd64 + arm64) scratch image.
 
-[Unreleased]: https://github.com/opendefensecloud/knot/compare/v0.13.1...HEAD
+[Unreleased]: https://github.com/opendefensecloud/knot/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/opendefensecloud/knot/compare/v0.13.1...v0.14.0
 [0.13.1]: https://github.com/opendefensecloud/knot/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/opendefensecloud/knot/compare/v0.12.1...v0.13.0
 [0.12.1]: https://github.com/opendefensecloud/knot/compare/v0.12.0...v0.12.1
