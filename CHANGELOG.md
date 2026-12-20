@@ -8,7 +8,19 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 
 ## [Unreleased]
 
+### Security
+- The database work one search can cause is now bounded: search uses only the
+  first 8 parts of a query, however they are joined ("kube-proxy" has two).
+
 ### Fixed
+- Search finds words with umlauts and other non-English letters
+  ("Schlüssel"), and words with hyphens, dots or slashes ("kube-proxy",
+  "v1.31", "deploy/values.yaml"), also when the page spells them without
+  ("front-end" finds "Frontend"). knot cut these characters out of the query,
+  so one such word made the whole search come back empty.
+- `POST /api/docs/{id}/markdown` in `append` mode, the default, always adds
+  the content at the end of the page. It used to land before or after the
+  existing content at random.
 - The web app notices when your session has ended, for example because it
   expired. It kept showing pages as if you were signed in and accepted edits
   that were never saved. It now opens the login page, says that the session

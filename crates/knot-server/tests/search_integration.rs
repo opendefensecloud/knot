@@ -318,6 +318,134 @@ async fn special_chars_dont_crash_query() {
     }
 }
 
+/// Percent-encodes every byte, for queries that aren't plain ASCII words.
+fn encode_all(q: &str) -> String {
+    q.bytes().map(|b| format!("%{b:02X}")).collect()
+}
+
+/// Words are searched the way Postgres indexed them: umlauts and the
+/// punctuation inside a word are kept, not cut out of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn words_with_umlauts_hyphens_and_dots_are_found() {
+    let (state, ws, uid) = state_with_seeded(WorkspaceRole::Owner).await;
+    let page = make_doc(&state, ws, uid, "Übergabe").await;
+    state
+        .markdown_cache
+        .as_ref()
+        .unwrap()
+        .put(
+            page,
+            1,
+            "Der Schlüssel für kube-proxy v1.31 liegt in deploy/values.yaml, \
+             siehe CVE-2026-143945 und knot.example.com. 日本語",
+        )
+        .await
+        .unwrap();
+    make_doc(&state, ws, uid, "Something else").await;
+    let app = router_with_state(state);
+    let (sid, _csrf) = login_owner(&app).await;
+    for q in [
+        "Übergabe",
+        "Überg",
+        "Schlüssel",
+        "Schlüss",
+        "kube-proxy",
+        "kube-pro",
+        "(kube-proxy)",
+        "proxy",
+        "v1.31",
+        "v1.",
+        "deploy/values.yaml",
+        "CVE-2026-143945",
+        "knot.exam",
+        "日本語",
+        "Schlüssel kube-proxy v1.31",
+    ] {
+        let (status, body) = do_search(&app, &sid, &encode_all(q)).await;
+        assert_eq!(status, StatusCode::OK, "{q}");
+        assert_eq!(hit_ids(&body), [page.to_string()], "{q}");
+    }
+}
+
+/// A word is also found when the page spells it without its punctuation, and
+/// a path copied from a page is found there.
+#[tokio::test(flavor = "multi_thread")]
+async fn punctuation_around_and_inside_words_is_optional() {
+    let (state, ws, uid) = state_with_seeded(WorkspaceRole::Owner).await;
+    let page = make_doc(&state, ws, uid, "Frontend guide").await;
+    let text = "Deploy the healthz endpoint in 2026, see the details. Email us. \
+                First edit ~/.kube/config, then run ./scripts/dev.sh or ../bin/up.";
+    let cache = state.markdown_cache.as_ref().unwrap();
+    cache.put(page, 1, text).await.unwrap();
+    let app = router_with_state(state);
+    let (sid, _csrf) = login_owner(&app).await;
+    for q in [
+        "front-end",
+        "e-mail",
+        "/deploy",
+        "/healthz",
+        "<details>",
+        "-2026",
+        "+2026",
+        "~/.kube/config",
+        "./scripts/dev.sh",
+        "../bin/up",
+        "/deploy e-mail <details>",
+    ] {
+        let (status, body) = do_search(&app, &sid, &encode_all(q)).await;
+        assert_eq!(status, StatusCode::OK, "{q}");
+        assert_eq!(hit_ids(&body), [page.to_string()], "{q}");
+    }
+}
+
+/// Characters that mean something to `to_tsquery`, or that Postgres refuses
+/// in text (NUL), are plain input.
+#[tokio::test(flavor = "multi_thread")]
+async fn query_syntax_in_a_search_is_plain_text() {
+    let (state, ws, uid) = state_with_seeded(WorkspaceRole::Owner).await;
+    let page = make_doc(&state, ws, uid, "Hello world").await;
+    let app = router_with_state(state);
+    let (sid, _csrf) = login_owner(&app).await;
+    for q in [
+        "hello'",
+        "'hello'",
+        r"\hello",
+        r"hello\",
+        r"hello\'",
+        "hel\0lo",
+        "!hello",
+        "hello:*",
+        "(hello | world)",
+    ] {
+        let (status, body) = do_search(&app, &sid, &encode_all(q)).await;
+        assert_eq!(status, StatusCode::OK, "{q:?}");
+        assert_eq!(hit_ids(&body), [page.to_string()], "{q:?}");
+    }
+    for q in ["it's", r"a\b'c", "<->", "''''", r"\\\'", "\0\0\0"] {
+        let (status, _) = do_search(&app, &sid, &encode_all(q)).await;
+        assert_eq!(status, StatusCode::OK, "{q:?}");
+    }
+}
+
+/// The cap on a query's parts holds however they are joined.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_word_of_many_parts_stays_cheap() {
+    let (state, ws, uid) = state_with_seeded(WorkspaceRole::Owner).await;
+    let page = make_doc(&state, ws, uid, "Many").await;
+    let cache = state.markdown_cache.as_ref().unwrap();
+    cache.put(page, 1, &"w, w- ".repeat(5000)).await.unwrap();
+    let app = router_with_state(state);
+    let (sid, _csrf) = login_owner(&app).await;
+    for separator in [",", "-", ".", "/", "'", "²", "\u{1E4D0}", "\u{301}"] {
+        let q = encode_all(&format!("w{separator}").repeat(1000));
+        let search = do_search(&app, &sid, &q);
+        let (status, _) = tokio::time::timeout(std::time::Duration::from_secs(10), search)
+            .await
+            .unwrap_or_else(|_| panic!("{separator:?} is too slow"));
+        assert_eq!(status, StatusCode::OK, "{separator:?}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn multi_word_prefix_is_and() {
     let (state, ws, uid) = state_with_seeded(WorkspaceRole::Owner).await;

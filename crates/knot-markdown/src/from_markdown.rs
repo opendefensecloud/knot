@@ -37,9 +37,35 @@ pub enum ParseError {
 /// Parse Markdown into a fresh Y.Doc. Returns the doc plus the initial
 /// update bytes the caller can persist as the first update.
 pub fn parse(src: &str) -> Result<(DocHandle, Vec<u8>), ParseError> {
-    let engine = YrsEngine;
-    let doc = engine.new_doc();
+    let doc = YrsEngine.new_doc();
+    write_blocks(&doc, src);
+    let initial = encode(&doc, None)?;
+    Ok((doc, initial))
+}
 
+/// Parse Markdown to the end of `page`, a copy of a page's state, and return
+/// the update that adds just the new blocks. They are anchored behind the
+/// page's last block, so they go there when the update is merged into the
+/// page, also when it was edited meanwhile. ([`parse`]'s bytes have no anchor:
+/// merged into a page with content, they land before or after it, as the
+/// random Yjs client ids decide.)
+pub fn parse_after(page: &DocHandle, src: &str) -> Result<Vec<u8>, ParseError> {
+    let before = YrsEngine
+        .encode_state_vector(page)
+        .map_err(|e| ParseError::Encode(format!("{e:?}")))?;
+    write_blocks(page, src);
+    encode(page, Some(&before))
+}
+
+/// What `doc` holds beyond the state vector `since` (everything without one).
+fn encode(doc: &DocHandle, since: Option<&[u8]>) -> Result<Vec<u8>, ParseError> {
+    YrsEngine
+        .encode_state_as_update(doc, since)
+        .map_err(|e| ParseError::Encode(format!("{e:?}")))
+}
+
+/// Writes `src`'s blocks after the last block of `doc`.
+fn write_blocks(doc: &DocHandle, src: &str) {
     {
         let yrs_doc = doc.inner();
         let frag = yrs_doc.get_or_insert_xml_fragment("default");
@@ -573,11 +599,6 @@ pub fn parse(src: &str) -> Result<(DocHandle, Vec<u8>), ParseError> {
         }
         drop(txn);
     }
-
-    let initial = YrsEngine
-        .encode_state_as_update(&doc, None)
-        .map_err(|e| ParseError::Encode(format!("{e:?}")))?;
-    Ok((doc, initial))
 }
 
 /// How many block containers (blockquotes, list items, table cells) the

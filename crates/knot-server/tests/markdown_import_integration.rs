@@ -2,10 +2,10 @@
 //! Markdown import behind the doc page's "Import Markdown…" control.
 //!
 //! The endpoint predates any caller in the web app. These tests pin the two
-//! modes against each other: `append` (the wire default, which Yjs merges
-//! into whatever is already there) and `replace` (clear + apply in one
-//! transaction). The append-duplicates test is not aspirational — it locks
-//! in the default so `from_template` keeps working.
+//! modes against each other: `append` (the wire default, which adds the
+//! content behind the page's last block) and `replace` (clear + apply in one
+//! transaction). The append-duplicates test locks in the default, which API
+//! clients rely on.
 
 use std::io::Write;
 use std::sync::Arc;
@@ -249,9 +249,8 @@ async fn export(app: &axum::Router, sid: &str, csrf: &str, doc_id: Uuid) -> Stri
 // Tests
 // ---------------------------------------------------------------------------
 
-/// The wire default merges. `from_template` relies on this (it always
-/// targets a brand-new empty doc), so it must not change — but it is also
-/// exactly why the UI cannot use the default.
+/// The wire default keeps what the page holds. API clients rely on this, so
+/// it must not change, but it is also why the UI cannot use the default.
 #[tokio::test(flavor = "multi_thread")]
 async fn append_into_non_empty_doc_keeps_both() {
     let f = fixture().await;
@@ -275,6 +274,26 @@ async fn append_into_non_empty_doc_keeps_both() {
         newest_import_meta(&f.pool, f.doc_id).await,
         Some(serde_json::json!({"mode": "append"}))
     );
+}
+
+/// Appended content goes after what the page holds, every time. Merging it
+/// as a page of its own left the order to the random Yjs client ids.
+#[tokio::test(flavor = "multi_thread")]
+async fn append_goes_to_the_end_of_the_page() {
+    let f = fixture().await;
+    let (sid, csrf) = login(&f.app, "alice@example.com").await;
+
+    let notes: Vec<String> = (0..10).map(|i| format!("note {i}")).collect();
+    for note in &notes {
+        assert_eq!(
+            import(&f.app, &sid, &csrf, f.doc_id, Some("append"), note.clone()).await,
+            StatusCode::NO_CONTENT
+        );
+    }
+
+    let md = export(&f.app, &sid, &csrf, f.doc_id).await;
+    let lines: Vec<&str> = md.lines().filter(|line| !line.is_empty()).collect();
+    assert_eq!(lines, notes);
 }
 
 /// What the UI uses: the imported file becomes the page, not an addition
