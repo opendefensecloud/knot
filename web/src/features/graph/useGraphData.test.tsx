@@ -60,8 +60,11 @@ function wrapperFor(client: QueryClient) {
   );
 }
 
+// staleTime mirrors the app's (src/lib/queryClient.ts) so cached data counts as fresh.
 const newClient = () =>
-  new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+  });
 const callsTo = (fetchStub: ReturnType<typeof stubFetch>, suffix: string) =>
   fetchStub.mock.calls.filter(([input]) => input.endsWith(suffix)).length;
 
