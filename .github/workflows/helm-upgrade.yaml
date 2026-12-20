@@ -68,7 +68,7 @@ jobs:
       - name: Set up Helm
         uses: azure/setup-helm@v5
         with:
-          version: v3.21.4
+          version: v3.22.2
 
       - name: Resolve the upgrade base
         id: prev

@@ -89,7 +89,7 @@ jobs:
       - name: Set up Helm
         uses: azure/setup-helm@v5
         with:
-          version: v3.21.4
+          version: v3.22.2
       - name: Package + push chart to ghcr (OCI)
         # Both the chart version and appVersion are forced to the stripped git tag so a release
         # publishes exactly the chart+image this tag built (the version baked into Chart.yaml is

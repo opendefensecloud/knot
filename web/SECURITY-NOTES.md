@@ -1,21 +1,10 @@
 # Frontend dependency audit notes
 
 `make audit.web` runs `pnpm audit --prod`. Both it and a full (dev-inclusive)
-`pnpm audit` report **one** advisory, accepted below; anything else is new.
+`pnpm audit` report **no** advisories; anything they report is new.
 
 Keep it that way: re-run both after any dependency change, and prefer bumping a
 parent over adding an override.
-
-## Accepted advisories
-
-- **katex** `0.16.47`, GHSA-238p-pmpm-9mq7 (low): a prototype pollution that
-  already exists elsewhere on the page can bypass KaTeX's `trust` restrictions.
-  The fix is in `0.18.2`, but every mermaid 11.x release asks for `^0.16`, and
-  only mermaid 12 moves to `^0.18`. Forcing `0.18` under mermaid 11 is a
-  combination mermaid never shipped. Mermaid 12 makes ELK the default layout
-  and changes the default look, so every existing diagram re-lays out, and it
-  would sit beside the mermaid 11 copy that `@excalidraw/mermaid-to-excalidraw`
-  keeps. This advisory goes away with a deliberate mermaid 12 upgrade.
 
 ## How the remaining risk is held down
 
@@ -24,8 +13,8 @@ Everything below lives in [`pnpm-workspace.yaml`](pnpm-workspace.yaml). pnpm
 used to live — if you see a `[WARN] The "pnpm" field in package.json is no
 longer read`, something has been moved back by mistake.
 
-Three transitive packages are pinned by their parents to **exact** versions, so
-no parent bump can reach a patched release and an override is the only fix:
+Transitive packages are held at a patched release by overrides. For nanoid and
+lodash-es there is no other way: their parents pin them to **exact** versions.
 
 - **nanoid** — `@excalidraw/excalidraw` hard-pins `3.3.3`, and
   `@excalidraw/mermaid-to-excalidraw` hard-pins `4.0.2`. Overridden to
@@ -35,17 +24,23 @@ no parent bump can reach a patched release and an override is the only fix:
 - **lodash-es** — `chevrotain` and `@chevrotain/{gast,cst-dts-gen}` hard-pin
   `4.17.21`. Overridden to `^4.18.1`, which patches the `_.template` code
   injection and both prototype-pollution advisories.
-- **dompurify** — floored at `^3.4.17` regardless of what mermaid or Excalidraw
+- **dompurify** — floored at `^3.5.0` regardless of what mermaid or Excalidraw
   request. This is knot's HTML/SVG sanitiser (`src/lib/sanitize.ts`), whose
   output feeds `dangerouslySetInnerHTML` in `ExcalidrawBoardView.tsx` and
   `MermaidCodeBlock.tsx` over SVG authored by other workspace users, so it is
   the one entry here with a genuine user-data path.
 
-There are also three **deduplication** overrides on `prosemirror-model`,
-`-state` and `-view`. Those are not security pins: `@tiptap/pm` and
-`y-prosemirror` both declare wide `^1.x` ranges, and when pnpm resolves them to
-different patches the editor gets two nominally distinct `Node` types and `tsc`
-fails. Remove them only if the ProseMirror stack is deduplicated some other way.
+- **katex** — every mermaid 11.x release asks for `^0.16`, but GHSA-238p-pmpm-9mq7
+  is only fixed in `0.18.2`. Overridden to `>=0.18.2 <0.18.11`; drop it with a
+  deliberate upgrade to mermaid 12.2 or later, which moves to `^0.18`.
+- **minimatch** — the locked eslint and typescript-estree ask for `^10`;
+  overridden to `^11.0.10`. Development only. eslint 10.15 and typescript-eslint
+  8.73 ask for `^11` themselves, so the override can go with those bumps.
+
+The ProseMirror packages have no overrides. CI's `pnpm dedupe --check` step keeps
+them at one copy each. A security bump, including one raised by Dependabot, fails
+that step when it leaves behind two versions of a package that could be one: run
+`pnpm dedupe` in `web/` and commit the lockfile.
 
 ## Superseded notes
 

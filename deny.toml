@@ -16,30 +16,20 @@ ignore = [
     # dependency of openidconnect — NOT via oauth2, which declares no rsa at
     # all — and openidconnect 4.1.0 (the current latest) requires `rsa ^0.9.2`
     # non-optionally. rsa 0.10.0 final (the constant-time rewrite) is now
-    # published, but ^0.9.2 cannot reach it, and openidconnect has not released
-    # the move yet (open upstream PRs ramosbugs/openidconnect-rs#258 and #259).
+    # published, but ^0.9.2 cannot reach it. The move is merged upstream
+    # (ramosbugs/openidconnect-rs#259, 2026-12-06) but not released yet.
     # Reachability: RS256 JWT signature VERIFICATION only; knot never decrypts.
     # Mitigation: the OIDC issuer is deployed inside the same trust boundary as
     # the server, bounding network-observable timing.
     # Tracked: https://github.com/RustCrypto/RSA/issues/626
     # Drop when: openidconnect releases a version requiring rsa ^0.10.
-    { id = "RUSTSEC-2023-0071", reason = "rsa Marvin Attack; direct dep of openidconnect 4.1.0 (rsa ^0.9.2); verification-only path; fixed rsa 0.10 not yet adopted upstream" },
-
-    # quick-xml < 0.41 parses S3 API responses (two DoS advisories: quadratic
-    # duplicate-attribute scanning and unbounded namespace allocation).
-    # Path: rust-s3 0.37.2 -> quick-xml ^0.38, and aws-creds 0.39.1 -> ^0.38.
-    # Both are already at their latest release, so 0.41 is unreachable without
-    # an upstream bump. Reachability: only parses responses from the configured
-    # S3 endpoint, which is operator-supplied infrastructure, not user input.
-    # Drop when: rust-s3 and aws-creds widen to quick-xml >= 0.41.
-    { id = "RUSTSEC-2026-0194", reason = "quick-xml quadratic attribute scan; capped at ^0.38 by rust-s3/aws-creds; parses only operator-configured S3 endpoint responses" },
-    { id = "RUSTSEC-2026-0195", reason = "quick-xml namespace-allocation DoS; capped at ^0.38 by rust-s3/aws-creds; parses only operator-configured S3 endpoint responses" },
+    { id = "RUSTSEC-2023-0071", reason = "rsa Marvin Attack; direct dep of openidconnect 4.1.0 (rsa ^0.9.2); verification-only path; move to rsa 0.10 merged upstream but not released" },
 
     # smallstr is unmaintained with no successor. Path: yrs -> smallstr ^0.3,
-    # unchanged from yrs 0.21 through the current 0.27.3, so bumping yrs does
+    # unchanged from yrs 0.21 through the current 0.28.2, so bumping yrs does
     # not help. Unmaintained-only: no known vulnerability.
     # Drop when: yrs replaces or vendors smallstr.
-    { id = "RUSTSEC-2026-0215", reason = "smallstr unmaintained; pinned at ^0.3 by yrs through 0.27.3; no vulnerability, no successor crate" },
+    { id = "RUSTSEC-2026-0215", reason = "smallstr unmaintained; pinned at ^0.3 by yrs through 0.28.2; no vulnerability, no successor crate" },
 
     # chrono is unmaintained (informational advisory, all versions, no patched
     # release). knot uses it directly in knot-auth, knot-history,
@@ -64,20 +54,6 @@ ignore = [
     # Drop when: figment moves its Yaml provider off serde_yaml, or knot drops
     # YAML config files.
     { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml unmaintained; via figment's Yaml provider (serde_yaml); parses only the operator's KNOT_CONFIG file; no vulnerability" },
-
-    # zip < 9 extracts archives unsafely: ZipArchive::extract and
-    # ZipStreamReader::extract keep SUID/SGID bits, create symlinks whose
-    # targets lie outside the destination, and apply permissions through them.
-    # zip is a DIRECT dependency of knot-server (workspace export/import),
-    # pinned at ^8; the fixes exist only in the 9.0 major, which Renovate raises
-    # from the Dependency Dashboard rather than on its own.
-    # Reachability: none. Import opens the upload with ZipArchive::new over an
-    # in-memory buffer and reads entries by name; export only writes through
-    # ZipWriter. Nothing calls extract() or writes to the filesystem.
-    # Drop when: knot-server moves to zip >= 9.
-    { id = "RUSTSEC-2026-0367", reason = "zip extract() keeps SUID/SGID bits; fix only in zip 9; knot reads archives in memory and never extracts" },
-    { id = "RUSTSEC-2026-0368", reason = "zip extract() symlinks escape the destination; fix only in zip 9; knot reads archives in memory and never extracts" },
-    { id = "RUSTSEC-2026-0369", reason = "zip extract() chmods through symlinks; fix only in zip 9; knot reads archives in memory and never extracts" },
 ]
 
 [licenses]

@@ -31,7 +31,7 @@ services:
       retries: 30
 
   dex:
-    image: ghcr.io/dexidp/dex:v2.45.1
+    image: ghcr.io/dexidp/dex:v2.46.1
     container_name: knot-dev-dex
     command: ["dex", "serve", "/etc/dex/config.yaml"]
     ports:
@@ -47,7 +47,7 @@ services:
   toxiproxy:
     # Sits between the browser/e2e and knot-server. Admin API on :8474,
     # proxy listener on :3001 → 127.0.0.1:3000 (host's knot-server).
-    image: ghcr.io/shopify/toxiproxy:2.12.0
+    image: ghcr.io/shopify/toxiproxy:2.13.0
     container_name: knot-dev-toxiproxy
     command: ["-host", "0.0.0.0", "-port", "8474", "-config", "/etc/toxiproxy/init.json"]
     network_mode: host

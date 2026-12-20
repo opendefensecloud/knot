@@ -28,8 +28,8 @@ Open `http://localhost:5173`. The first visit lands on `/setup` — create the w
 ### Requirements
 
 - Rust stable (`rust-toolchain.toml` pins the `stable` channel; edition 2024 needs a recent stable)
-- Node 20+
-- pnpm 9+ (`corepack enable pnpm` works)
+- Node 24, latest patch release (not 26.0–26.15.0: CVE-2026-143945)
+- pnpm 11 (`corepack enable pnpm` picks the pinned version)
 - Docker (for the dev-compose Postgres + Dex)
 
 The Nix flake at `flake.nix` pins all of the above; `direnv allow` is the zero-friction path.
