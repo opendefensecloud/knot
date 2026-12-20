@@ -23,11 +23,11 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
   - ecdsa 0.17.1 and serde 1.0.230 replace withdrawn releases. The ecdsa fix
     concerns P-521 keys, which knot's OIDC sign-in does not use.
   - The chart's `helm test` pod uses curl 8.24.0.
-- An API key needs `update`, not `create`, for
-  `POST /api/docs/{id}/move-to-subpage`: it cuts blocks out of an existing
-  page, so a key with only `create` could change that page. Scripts that call
-  it with such a key now get `403 api_key.scope_denied` and need a key with
-  `update`. (#109)
+- An API key needs `update` as well as `create` for
+  `POST /api/docs/{id}/move-to-subpage`: the call opens a page with blocks it
+  cuts out of an existing one, so a key with only `create` could change that
+  page. Scripts that call it with such a key now get
+  `403 api_key.scope_denied` and need a key with both. (#109)
 
 ### Changed
 - With the S3 blob backend, a request now fails after 60 seconds instead of

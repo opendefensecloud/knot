@@ -11,6 +11,7 @@
 //!
 //! The required scope comes from the HTTP method, except for the routes in
 //! [`OVERRIDES`]: that table is the single auditable place for exceptions.
+//! Routes in [`ALSO_REQUIRED`] need a second scope on top.
 //! Routes in [`SESSION_ONLY`] refuse every key, whatever its scopes.
 //! Routes in [`SUBTREE_DENIED`] refuse every key that has a scope root (S10).
 
@@ -226,12 +227,6 @@ pub fn subtree_denied() -> Response {
 /// The ONLY place scope exceptions live.
 pub const OVERRIDES: &[(Method, &str, Scope)] = &[
     (Method::POST, "/api/docs/{id}/move", Scope::Update),
-    // Cuts blocks out of an existing page; the new subpage only holds them.
-    (
-        Method::POST,
-        "/api/docs/{id}/move-to-subpage",
-        Scope::Update,
-    ),
     (Method::POST, "/api/docs/{id}/markdown", Scope::Update),
     (Method::POST, "/api/docs/{id}/restore", Scope::Update),
     (
@@ -297,6 +292,26 @@ pub fn required_scope(method: &Method, matched: &str) -> Scope {
         .find(|(m, p, _)| m == method && *p == matched)
         .map(|(_, _, s)| *s)
         .unwrap_or_else(|| method_default(method))
+}
+
+/// Routes that do two things, with the scope they need besides
+/// [`required_scope`]. A key must hold both.
+pub const ALSO_REQUIRED: &[(Method, &str, Scope)] = &[
+    // Opens a page (the POST default, `create`) with blocks it cuts out of an
+    // existing one.
+    (
+        Method::POST,
+        "/api/docs/{id}/move-to-subpage",
+        Scope::Update,
+    ),
+];
+
+/// The second scope `method` on `matched` needs, if any.
+fn also_required(method: &Method, matched: &str) -> Option<Scope> {
+    ALSO_REQUIRED
+        .iter()
+        .find(|(m, p, _)| m == method && *p == matched)
+        .map(|(_, _, s)| *s)
 }
 
 /// axum answers HEAD with the GET handler, so HEAD is looked up as GET.
@@ -368,24 +383,27 @@ pub async fn scope_mw(req: Request<Body>, next: Next) -> Response {
         );
         return subtree_denied();
     }
-    // Without a MatchedPath (no route matched) the override table cannot
-    // apply, so only the method default counts.
-    let required = match matched {
-        Some(m) => required_scope(&method, m),
-        None => method_default(&method),
+    // Without a MatchedPath (no route matched) the tables cannot apply, so
+    // only the method default counts.
+    let (required, also) = match matched {
+        Some(m) => (required_scope(&method, m), also_required(&method, m)),
+        None => (method_default(&method), None),
     };
-    if principal.scopes.contains(required) {
+    let missing = std::iter::once(required)
+        .chain(also)
+        .find(|scope| !principal.scopes.contains(*scope));
+    let Some(missing) = missing else {
         let response = next.run(req).await;
         if !method.is_safe() && response.status().is_success() {
             tracing::info!(%key_id, %method, %route, "api key write");
         }
         return response;
-    }
+    };
     tracing::info!(
         %key_id,
         %method,
         %route,
-        required = %required.as_str(),
+        required = %missing.as_str(),
         "api key scope denied"
     );
     (
@@ -394,7 +412,7 @@ pub async fn scope_mw(req: Request<Body>, next: Next) -> Response {
             "error": {
                 "code": "api_key.scope_denied",
                 "message": "",
-                "details": { "scope": required.as_str() },
+                "details": { "scope": missing.as_str() },
             }
         })),
     )
@@ -425,8 +443,11 @@ mod tests {
         assert_eq!(up("/api/docs/{id}/move"), Scope::Update);
     }
     #[test]
-    fn move_to_subpage_requires_update() {
-        assert_eq!(up("/api/docs/{id}/move-to-subpage"), Scope::Update);
+    fn move_to_subpage_requires_create_and_update() {
+        let p = "/api/docs/{id}/move-to-subpage";
+        assert_eq!(up(p), Scope::Create);
+        assert_eq!(also_required(&Method::POST, p), Some(Scope::Update));
+        assert_eq!(also_required(&Method::POST, "/api/docs/{id}/move"), None);
     }
     #[test]
     fn markdown_import_requires_update() {
@@ -604,7 +625,8 @@ mod tests {
     #[test]
     fn every_override_row_is_covered_by_a_test_above() {
         // Guards against adding a row without its dedicated test.
-        assert_eq!(OVERRIDES.len(), 16);
+        assert_eq!(OVERRIDES.len(), 15);
+        assert_eq!(ALSO_REQUIRED.len(), 1);
     }
 
     #[test]

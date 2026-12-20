@@ -672,7 +672,7 @@ async fn a_subtree_key_moves_to_a_subpage_inside_its_subtree() {
         &w.owner,
         "POST",
         "/api/auth/api-keys",
-        Some(json!({"name": "s", "scopes": ["read", "update"], "root_doc_id": root})),
+        Some(json!({"name": "s", "scopes": ["read", "create", "update"], "root_doc_id": root})),
         StatusCode::CREATED,
     )
     .await;
