@@ -17,9 +17,10 @@ use knot_markdown::RENDERER_VERSION;
 use knot_server::AppState;
 use knot_server::routes::api::markdown::{export_markdown_only, refresh_markdown_and_index};
 use knot_storage::{
-    AssignedTask, DocTask, DocTaskInput, MarkdownCacheEntry, MarkdownCacheError,
-    MarkdownCacheStore, PgMarkdownCache, PgSnapshotStore, PgTaskStore, PgUpdatesStore,
-    SnapshotStore, TaskStore, TaskStoreError, TaskWrite, UpdatesStore, WorkspaceRole,
+    AssignedTask, DocTask, DocTaskInput, LinkStore, LinkStoreError, MarkdownCacheEntry,
+    MarkdownCacheError, MarkdownCacheStore, PgLinkStore, PgMarkdownCache, PgSnapshotStore,
+    PgTaskStore, PgUpdatesStore, SnapshotStore, TaskStore, TaskStoreError, TaskWrite, UpdatesStore,
+    WorkspaceRole,
 };
 use sqlx::PgPool;
 use tokio::sync::mpsc;
@@ -254,6 +255,26 @@ impl Harness {
         tasks
     }
 
+    /// Replaces the link store with one whose writes can be made to fail.
+    /// Call before [`Self::start_sweep`], which copies the state.
+    fn flaky_links(&mut self) -> Arc<FlakyLinks> {
+        let links = Arc::new(FlakyLinks {
+            inner: PgLinkStore::new(self.pool().clone()),
+            to_fail: AtomicUsize::new(0),
+            failed: AtomicUsize::new(0),
+        });
+        self.state.links = Some(links.clone());
+        links
+    }
+
+    /// The workspace's links, from the real link store.
+    async fn links(&self) -> Vec<(Uuid, Uuid)> {
+        PgLinkStore::new(self.pool().clone())
+            .list_for_workspace(self.ws, &[])
+            .await
+            .unwrap()
+    }
+
     /// Replaces the markdown cache with one whose write of `doc`'s render
     /// panics. Call before [`Self::start_sweep`], which copies the state.
     fn panicky_cache(&mut self, doc: Uuid) -> Arc<PanickyCache> {
@@ -471,6 +492,55 @@ impl TaskStore for FlakyTasks {
 
     async fn list_for_doc(&self, doc_id: Uuid) -> Result<Vec<DocTask>, TaskStoreError> {
         self.inner.list_for_doc(doc_id).await
+    }
+}
+
+/// The link store, except that its next writes fail when told to.
+struct FlakyLinks {
+    inner: PgLinkStore,
+    to_fail: AtomicUsize,
+    failed: AtomicUsize,
+}
+
+impl FlakyLinks {
+    /// Fail the next `n` writes.
+    fn fail_next(&self, n: usize) {
+        self.to_fail.store(n, Ordering::SeqCst);
+    }
+
+    /// The writes that failed so far.
+    fn failed(&self) -> usize {
+        self.failed.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl LinkStore for FlakyLinks {
+    async fn replace_for_doc(
+        &self,
+        workspace_id: Uuid,
+        source_doc_id: Uuid,
+        targets: &[Uuid],
+    ) -> Result<(), LinkStoreError> {
+        if self
+            .to_fail
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            self.failed.fetch_add(1, Ordering::SeqCst);
+            return Err(LinkStoreError::Sqlx(sqlx::Error::PoolTimedOut));
+        }
+        self.inner
+            .replace_for_doc(workspace_id, source_doc_id, targets)
+            .await
+    }
+
+    async fn list_for_workspace(
+        &self,
+        workspace_id: Uuid,
+        hidden: &[Uuid],
+    ) -> Result<Vec<(Uuid, Uuid)>, LinkStoreError> {
+        self.inner.list_for_workspace(workspace_id, hidden).await
     }
 }
 
@@ -1065,4 +1135,61 @@ async fn worker_goes_on_after_a_refresh_panics() {
         .expect("the reindex worker stopped");
     h.wait_until_rendered(&[edited]).await;
     h.wait_until_tasks(edited, &[(0, "edited", false)]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sweep_fills_links_for_pages_rendered_by_an_older_version() {
+    let mut h = Harness::new().await;
+    let target = h.empty_page("a").await;
+    let source = h.page("b", &format!("[t](knot://doc/{target})\n")).await;
+
+    h.start_sweep();
+    h.wait_until_rendered(&[source]).await;
+
+    assert_eq!(h.links().await, [(source, target)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sweep_leaves_a_page_stale_when_its_link_write_fails() {
+    let mut h = Harness::new().await;
+    let links = h.flaky_links();
+    links.fail_next(1);
+    let target = h.empty_page("a").await;
+    // The target is current, so the sweep leaves it alone and the failing
+    // write is the source's.
+    h.seed_cache(target, RENDERER_VERSION, "").await;
+    let source = h.page("b", &format!("[t](knot://doc/{target})\n")).await;
+
+    h.start_sweep();
+    // The refresh writes the render, then fails to write the links.
+    let deadline = tokio::time::Instant::now() + DEADLINE;
+    while !(links.failed() == 1
+        && matches!(h.cache_row(source).await, Some((version, _, _)) if version == STALE))
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the page is not stale again: {:?}, {} failed writes",
+            h.cache_row(source).await,
+            links.failed()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(h.links().await.is_empty());
+
+    // The next pass's query finds the page again, and a refresh that
+    // succeeds writes the links and marks it current.
+    let stale = h
+        .state
+        .markdown_cache
+        .as_ref()
+        .unwrap()
+        .stale_ids(RENDERER_VERSION, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(stale, [source]);
+    refresh_markdown_and_index(&h.state, source, None)
+        .await
+        .unwrap();
+    assert_eq!(h.cache_row(source).await.unwrap().0, RENDERER_VERSION);
+    assert_eq!(h.links().await, [(source, target)]);
 }

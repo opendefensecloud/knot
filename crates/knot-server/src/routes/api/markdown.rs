@@ -321,19 +321,49 @@ async fn render_and_index(
     if !newest || task_index == TaskIndex::Skip {
         return Ok(text);
     }
-    let (Some(tasks), Some(docs)) = (state.tasks.as_deref(), state.docs.as_deref()) else {
-        return Ok(text);
+    let links_ok = index_links(state, doc_id, &text).await;
+    let tasks_ok = match (state.tasks.as_deref(), state.docs.as_deref()) {
+        (Some(tasks), Some(docs)) => index_tasks(tasks, docs, doc_id, transient, task_index).await,
+        _ => true,
     };
-    // When the task rows weren't written, the row says the current renderer
-    // wrote the page while its task rows are older: mark it stale again, so
-    // the sweep tries the page again.
-    if !index_tasks(tasks, docs, doc_id, transient, task_index).await
+    // When the task rows or the links weren't written, the row says the
+    // current renderer wrote the page while they are older: mark it stale
+    // again, so the sweep tries the page again.
+    if !(tasks_ok && links_ok)
         && let Some(cache) = state.markdown_cache.as_ref()
         && let Err(e) = cache.mark_stale(doc_id).await
     {
         tracing::warn!(error=?e, %doc_id, "md cache mark stale failed");
     }
     Ok(text)
+}
+
+/// Write the page's outgoing page links, read from its Markdown `markdown`.
+/// Returns whether they were written (true when there is no link store);
+/// failures are logged.
+async fn index_links(state: &AppState, doc_id: Uuid, markdown: &str) -> bool {
+    let (Some(links), Some(docs)) = (state.links.as_deref(), state.docs.as_deref()) else {
+        return true;
+    };
+    let workspace_id = match docs.get(doc_id).await {
+        Ok(Some(doc)) => doc.workspace_id,
+        Ok(None) => {
+            tracing::warn!(%doc_id, "link reindex: doc not found");
+            return false;
+        }
+        Err(e) => {
+            tracing::warn!(error=?e, %doc_id, "link reindex: doc lookup failed");
+            return false;
+        }
+    };
+    let targets = knot_markdown::links::doc_link_targets(markdown);
+    match links.replace_for_doc(workspace_id, doc_id, &targets).await {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!(error=?e, %doc_id, "link reindex failed");
+            false
+        }
+    }
 }
 
 /// Write the page's task rows, read from `page`, as `task_index` says.

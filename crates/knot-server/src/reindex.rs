@@ -12,9 +12,10 @@
 //!     periodic tick.
 //!
 //! With [`spawn_with_sweep`], the worker also refreshes the cached Markdown
-//! an older renderer wrote, and the task rows of those pages (P17): a page
-//! nobody edits after an upgrade would otherwise keep its old render in
-//! zip exports, public shares and search, and its old task rows. Each tick
+//! an older renderer wrote, and the task rows and page links of those pages
+//! (P17): a page nobody edits after an upgrade would otherwise keep its old
+//! render in zip exports, public shares and search, its old task rows, and
+//! no entry in the page graph. Each tick
 //! it takes a few stale pages, in id order, and refreshes them through the
 //! same path as an edit, except that unchanged task rows are left alone.
 //!
@@ -23,7 +24,7 @@
 //! re-attempt; the task index is best-effort already (see
 //! `routes::api::markdown`). A stale page whose refresh fails is tried
 //! again on the sweep's next pass. That includes a refresh that wrote the
-//! Markdown but not the task rows: it marks the cache row stale again.
+//! Markdown but not the task rows or links: it marks the cache row stale again.
 //!
 //! Each refresh runs in a task of its own, so a panic in it is logged and
 //! ends that refresh only, not the worker. A render can also kill the whole

@@ -19,8 +19,9 @@ pub use to_markdown::{SerError, serialise, serialise_reporting, serialise_with_r
 /// render (`doc_markdown_cache.renderer_version`). Raising it makes the
 /// server re-render, once and in the background, every row an older version
 /// wrote, and reindex the tasks of those pages. Version 1 is everything
-/// written before versions were recorded.
-pub const RENDERER_VERSION: i32 = 2;
+/// written before versions were recorded. Version 3 adds the page-link index
+/// (`doc_links`).
+pub const RENDERER_VERSION: i32 = 3;
 
 /// Sentinel URL prefix for embedded Excalidraw boards in Markdown.
 pub const BOARD_URL_PREFIX: &str = "knot://board/";
