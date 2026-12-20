@@ -790,11 +790,8 @@ async fn import(
         if blob_meta.insert(&meta).await.is_err() {
             continue;
         }
-        if blob_store
-            .put(new_id, &bytes_vec, &content_type)
-            .await
-            .is_err()
-        {
+        if let Err(e) = blob_store.put(new_id, &bytes_vec, &content_type).await {
+            tracing::warn!(error=?e, old_id=?a.id, "import: attachment not stored");
             let _ = blob_meta.delete(new_id).await;
             continue;
         }
