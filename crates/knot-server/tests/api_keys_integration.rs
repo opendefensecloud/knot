@@ -3935,9 +3935,13 @@ async fn subtree_ok_rows_match_the_real_router_methods() {
                     !denied,
                     "{method} {template} is a SUBTREE_OK row: {st} {sub_body}"
                 );
-            } else if matches!(template, "/api/healthz" | "/api/readyz" | "/api/version") {
-                // Mounted outside the scope layer (see `lib.rs`), so the
-                // router answers: no handler, 405.
+            } else if matches!(
+                template,
+                "/api/healthz" | "/api/readyz" | "/api/version" | "/api/mcp"
+            ) {
+                // Mounted outside the scope layer (see `lib.rs` and
+                // `routes::api::router`), so the router answers: no handler,
+                // 405.
                 assert_eq!(st, StatusCode::METHOD_NOT_ALLOWED, "{method} {template}");
             } else {
                 assert!(
