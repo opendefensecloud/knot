@@ -31,6 +31,13 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
   with a Pod Identity association now uses that role before the node's role.
   All three come with rust-s3 0.39.
 
+### Fixed
+- With the S3 blob backend, an upload that the storage server refuses (wrong
+  credentials, a missing bucket, a full or failing server) now fails with an
+  error. knot reported it as stored, so the file was lost without anyone
+  noticing. A workspace import still skips such a file, and now logs a
+  warning. Files lost this way before have to be uploaded again.
+
 ## [0.13.0] - 2026-12-18
 
 A web app release: a new sidebar with Pages, Inbox and Tasks tabs that
