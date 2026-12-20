@@ -14,7 +14,8 @@ export default function LoginPage() {
   const loc = useLocation();
   const qc = useQueryClient();
 
-  const from = ((loc.state as { from?: string } | null)?.from) ?? "/";
+  const state = loc.state as { from?: string; sessionEnded?: boolean } | null;
+  const from = state?.from ?? "/";
   // The SSO round-trip leaves the SPA, so the target travels to the server,
   // which checks it and redirects there after the callback.
   const ssoHref = from === "/"
@@ -40,6 +41,9 @@ export default function LoginPage() {
       );
       return;
     }
+    // Whatever the last user's pages left in the cache (a session that ended
+    // clears nothing): this may be someone else.
+    qc.removeQueries({ type: "inactive" });
     await qc.invalidateQueries({ queryKey: ["session"] });
     await nav(from, { replace: true });
   }
@@ -48,7 +52,13 @@ export default function LoginPage() {
     <main className="min-h-dvh flex items-center justify-center px-4 bg-bg">
       <div className="w-full max-w-sm bg-surface border border-border rounded-lg shadow-sm p-6">
         <h1 className="text-xl font-semibold text-fg mb-1">Sign in to knot</h1>
-        <p className="text-sm text-fg-muted mb-6">Welcome back</p>
+        {state?.sessionEnded ? (
+          <p data-testid="login-session-ended" role="status" className="text-sm text-fg mb-6">
+            Your session has ended. Sign in again to continue.
+          </p>
+        ) : (
+          <p className="text-sm text-fg-muted mb-6">Welcome back</p>
+        )}
 
         {oidc && (
           <div className="mb-4">

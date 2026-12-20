@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 import { docText } from "../support/docText";
 import { reset } from "../support/reset";
+import { endSessionOnServer } from "../support/session";
 
 const TOXIPROXY = "http://localhost:8474";
 
@@ -85,4 +86,17 @@ test("edits typed while disconnected reach the server after reconnect", async ({
   await second.goto(docUrl);
   const secondEditor = second.locator("[data-testid='editor-host'] .ProseMirror");
   await expect.poll(() => secondEditor.evaluate(docText), { timeout: 10_000 }).toMatch(/Before the outage\. Typed offline\./);
+});
+
+test("a session that ended during the disconnect leads to the login page", async ({ page, context }) => {
+  await setupAndOpenBlankDoc(page);
+
+  await setProxyEnabled(false);
+  await expect(page.getByTestId("status-dot")).toHaveAttribute("data-status", "offline", { timeout: 5_000 });
+  await endSessionOnServer(context);
+  // Leaves the refused reconnect as the only sign that the session ended.
+  await page.route("**/api/**", (route) => route.abort());
+  await setProxyEnabled(true);
+
+  await expect(page.getByTestId("login-session-ended")).toBeVisible({ timeout: 20_000 });
 });
