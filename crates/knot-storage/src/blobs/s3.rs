@@ -142,6 +142,17 @@ fn copied(from: &str, to: &str, size: Option<i64>, head: Result<Option<i64>>) ->
     }
 }
 
+/// What a `PutObject` status means. Anything that isn't 2xx is a refusal (a
+/// 403, a 404 for a missing bucket, a 5xx): the store has no object.
+fn stored(key: &str, status: u16) -> Result<()> {
+    match status {
+        200..=299 => Ok(()),
+        status => Err(BlobStoreError::Backend(format!(
+            "s3 put {key}: status {status}"
+        ))),
+    }
+}
+
 /// What a `DeleteObject` status means. A 404 is fine: the object is gone
 /// either way. Anything else that isn't 2xx (a 403, a 5xx) is a refusal, so
 /// the caller keeps its record of the object and tries again later.
@@ -158,11 +169,12 @@ fn deleted(key: &str, status: u16) -> Result<()> {
 impl BlobStore for S3Store {
     async fn put(&self, id: Uuid, bytes: &[u8], content_type: &str) -> Result<()> {
         let key = self.key(id);
-        self.bucket
+        let resp = self
+            .bucket
             .put_object_with_content_type(&key, bytes, content_type)
             .await
             .map_err(|e| BlobStoreError::Backend(format!("s3 put {key}: {e}")))?;
-        Ok(())
+        stored(&key, resp.status_code())
     }
 
     async fn get(&self, id: Uuid) -> Result<Vec<u8>> {
@@ -295,6 +307,48 @@ mod tests {
             let shown = format!("{size:?}, {head:?}");
             let result = copied("a", "b", size, head);
             assert!(is_backend(&result), "{shown}: {result:?}");
+        }
+    }
+
+    /// A store in front of a server that answers the next request with
+    /// `status` and an empty body.
+    async fn store_answering(status: u16) -> S3Store {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            // Read up to the end of the body that
+            // `put_status_decides_the_result` sends, then answer.
+            let mut request = Vec::new();
+            while !request.ends_with(b"bytes") {
+                let mut chunk = [0; 4096];
+                let read = socket.read(&mut chunk).await.unwrap();
+                assert_ne!(read, 0, "the request ended early");
+                request.extend_from_slice(&chunk[..read]);
+            }
+            let answer =
+                format!("HTTP/1.1 {status} X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+            socket.write_all(answer.as_bytes()).await.unwrap();
+        });
+        let creds = Credentials::new(Some("key"), Some("secret"), None, None, None).unwrap();
+        S3Store::new("bucket".into(), "eu".into(), endpoint, "knot".into(), creds).unwrap()
+    }
+
+    /// A refused upload is an error, so the caller doesn't record a file
+    /// the store never took. A 404 is one too: the bucket is missing.
+    #[tokio::test]
+    async fn put_status_decides_the_result() {
+        for status in [200, 204] {
+            let store = store_answering(status).await;
+            let result = store.put(Uuid::new_v4(), b"bytes", "image/png").await;
+            assert!(result.is_ok(), "{status}: {result:?}");
+        }
+        for status in [301, 400, 403, 404, 500, 503] {
+            let store = store_answering(status).await;
+            let result = store.put(Uuid::new_v4(), b"bytes", "image/png").await;
+            assert!(is_backend(&result), "{status}: {result:?}");
         }
     }
 
