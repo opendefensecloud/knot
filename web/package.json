@@ -71,8 +71,8 @@
     "jsdom": "^29.1.1",
     "prettier": "^3.9.6",
     "typescript": "^5.9.3",
-    "vite": "^7.3.7",
+    "vite": "^7.3.8",
     "vitest": "^4.1.12"
   },
-  "packageManager": "pnpm@11.22.0"
+  "packageManager": "pnpm@11.29.1"
 }
