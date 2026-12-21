@@ -1,7 +1,7 @@
 # Page graph follow-ups — design
 
 **Date:** 2026-12-21
-**Status:** Draft, awaiting the owner's approval (reviewed by three builder checks; their questions are answered inline)
+**Status:** Approved by the owner 2026-12-21 (reviewed by three builder checks; their questions are answered inline)
 **Follows:** `docs/superpowers/specs/2026-12-20-page-graph-design.md` (PR #144)
 
 PR #144 listed three known follow-ups. This document settles all three. Each ships as its own PR.
@@ -67,7 +67,7 @@ Server-level: a gated `LinkStore` holds the older refresh, the newer refresh com
 
 `shortLinksApi.resolve` does not validate the response. `apiFetch` puts a non-JSON 200 body (a proxy or login page) into `ok` as a string, so `r.ok.doc_id` is `undefined`. The paste then rewrites the link to `knot://doc/undefined`, and `ShortLinkResolver` navigates to `/doc/undefined`.
 
-**Fix:** validate every response in `web/src/lib/shortLinks.api.ts` with valibot (`resolve`: `doc_id` as a UUID string; `get` and `getOrCreate`: the `url` and `code` fields). `CopyLinkButton` has the same flaw and would copy "undefined" to the clipboard.
+**Fix:** validate every response in `web/src/lib/shortLinks.api.ts` with valibot (`resolve`: `doc_id` as a UUID string; `get` and `getOrCreate`: the `url` and `code` fields). `CopyLinkButton` has the same flaw: its link is `undefined`, so Copy link writes nothing to the clipboard and shows nothing, a silent no-op.
 - A body that fails validation is returned as `{ error }` with a non-404 status. It is never thrown, because `ShortLinkResolver` has no `.catch`.
 - So the `/<code>` route shows "Couldn't open this link. Try again": a proxy or login page answering 200 is a transient fault, not a dead link. The paste keeps the ordinary link.
 - `apiFetch` itself is not changed in this follow-up.

@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Short-link API answers are validated, so a proxy or login page that answers 200 can no longer produce `knot://doc/undefined`, `/doc/undefined` or a copied "undefined". KnotEditor's paste wiring moves into two factories that have unit tests of their own.
+**Goal:** Short-link API answers are validated, so a proxy or login page that answers 200 can no longer produce `knot://doc/undefined`, `/doc/undefined` or a Copy link click that silently does nothing. KnotEditor's paste wiring moves into two factories that have unit tests of their own.
 
 **Architecture:** `shortLinksApi` checks each body with valibot and returns a bad body (or a rejected fetch) as `{ error }` with a status other than 404, never as a throw. KnotEditor's `pastedPageLinks` options move into `createPastedPageLinksOptions(queryClient, origin)`. Its `handlePaste` and `keydown` editor props move into `knotPasteProps(deps)`. Both are tested on their own, the second on `mountBoundEditor`, which gains an `editorProps` option. `pastedPageLinks` becomes a required option of `createExtensions`. KnotEditor keeps one line per factory.
 
@@ -84,7 +84,7 @@
 - [ ] **Step 4: Implement** the schemas, the `NETWORK_ERROR` export and the helper in `shortLinks.api.ts`. `ShortLinkResolver.tsx` and `CopyLinkButton.tsx` need no change.
 - [ ] **Step 5: Run** the same command. Expected: PASS, including the existing tests in both component files.
 - [ ] **Step 6: Write the CHANGELOG entry.** Add `### Fixed` after the `### Added` list of `## [Unreleased]`:
-  - Opening a short link, or using Copy link, while a proxy or sign-in page answers in knot's place no longer opens a broken page or copies "undefined". knot now says it couldn't open the link and to try again, or that it couldn't get a link. The same happens when the connection drops, where opening a short link used to stay at "Opening…".
+  - While a proxy or sign-in page answers in knot's place, opening a short link no longer opens a broken page, and Copy link no longer does nothing without saying why. knot now says it couldn't open the link and to try again, or that it couldn't get a link. The same happens when the connection drops, where opening a short link used to stay at "Opening…".
 - [ ] **Step 7: Run** `./node_modules/.bin/tsc --noEmit` and `./node_modules/.bin/eslint src --max-warnings 0`. Expected: clean.
 - [ ] **Step 8: Commit**: `fix(web): validate short-link responses`.
   ```bash
