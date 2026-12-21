@@ -207,6 +207,43 @@ describe("GraphCanvas", () => {
     });
   });
 
+  it("centreOn keeps the page centred while the layout is still moving", () => {
+    const pending = queueFrames();
+    vi.spyOn(HTMLCanvasElement.prototype, "clientWidth", "get").mockReturnValue(200);
+    vi.spyOn(HTMLCanvasElement.prototype, "clientHeight", "get").mockReturnValue(100);
+    const screenOf: { x: number; y: number }[] = [];
+    let transform = [1, 0, 0, 1, 0, 0];
+    const context = new Proxy<Record<string | symbol, unknown>>(
+      {},
+      {
+        get(target, key) {
+          if (key === "setTransform") return (...args: number[]) => (transform = args);
+          if (key === "arc") {
+            return (x: number, y: number) =>
+              screenOf.push({
+                x: transform[0]! * x + transform[4]!,
+                y: transform[3]! * y + transform[5]!,
+              });
+          }
+          return key in target ? target[key] : () => {};
+        },
+        set(target, key, value) {
+          target[key] = value;
+          return true;
+        },
+      },
+    );
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context as unknown as CanvasRenderingContext2D);
+    const ref = createRef<GraphCanvasHandle>();
+    renderCanvas({ ref });
+    act(() => ref.current!.centreOn("a"));
+    drain(pending);
+    // Node "a" is the first dot of the last full draw.
+    const lastA = screenOf[screenOf.length - FIVE.nodes.length]!;
+    expect(lastA.x).toBeCloseTo(100, 3);
+    expect(lastA.y).toBeCloseTo(50, 3);
+  });
+
   it("a dragged node stays pinned where it was dropped", () => {
     const probe = renderProbe({ graph: FIVE });
     act(() => {

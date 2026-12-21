@@ -94,7 +94,13 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
   const drawRef = useRef<() => void>(() => {});
   const hitTestRef = useRef<(clientX: number, clientY: number) => string | null>(() => null);
 
-  const onTick = useCallback(() => drawRef.current(), []);
+  // The page `centreOn` last asked for, kept centred while the layout moves.
+  const followIdRef = useRef<string | null>(null);
+  const followRef = useRef<() => void>(() => {});
+  const onTick = useCallback(() => {
+    followRef.current();
+    drawRef.current();
+  }, []);
   const simulation = useGraphSimulation(graph, extraEdges, { pinnedId: centreId, reducedMotion, onTick });
   const { positions } = simulation;
 
@@ -197,6 +203,23 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
   };
 
   useLayoutEffect(() => {
+    followRef.current = () => {
+      const id = followIdRef.current;
+      if (id === null) return;
+      const point = positions.get(id);
+      const canvas = canvasRef.current;
+      if (!point || !canvas || !zoomRef.current) {
+        followIdRef.current = null;
+        return;
+      }
+      const { width, height } = sizeRef.current;
+      const { k: scale } = transformRef.current;
+      zoomRef.current.transform(
+        select(canvas),
+        zoomIdentity.translate(width / 2, height / 2).scale(scale).translate(-point.x, -point.y),
+      );
+      if (simulation.isSettled()) followIdRef.current = null;
+    };
     drawRef.current = draw;
     hitTestRef.current = hitTest;
   });
@@ -229,6 +252,8 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
       })
       .on("zoom", (event: D3ZoomEvent<HTMLCanvasElement, unknown>) => {
         transformRef.current = event.transform;
+        // The user took the view: stop steering it.
+        if (event.sourceEvent) followIdRef.current = null;
         requestDraw();
       });
     selection.call(behaviour).on("dblclick.zoom", null);
@@ -318,10 +343,12 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
           // Close enough to read the labels around it.
           const scale = Math.max(transformRef.current.k, LABEL_ZOOM);
           apply(zoomIdentity.translate(width / 2, height / 2).scale(scale).translate(-point.x, -point.y));
+          // The layout may still be moving the page: keep it centred until it settles.
+          followIdRef.current = simulation.isSettled() ? null : id;
         },
       };
     },
-    [graph, positions],
+    [graph, positions, simulation],
   );
 
   /** The current press if `event` belongs to it. */
@@ -341,6 +368,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
 
   const onPointerDown = (event: PointerEvent<HTMLCanvasElement>) => {
     if (event.button !== 0) return;
+    followIdRef.current = null;
     const current = pressRef.current;
     // A press on a dot holds capture and always ends in up, cancel or lost
     // capture; a background press has nothing to end, so a new one replaces it.

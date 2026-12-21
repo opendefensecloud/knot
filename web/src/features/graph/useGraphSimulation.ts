@@ -26,6 +26,8 @@ export type GraphSimulation = {
   hit: (x: number, y: number, slack: number) => string | null;
   /** Move a node by hand: it stays pinned where it is dropped. */
   drag: (id: string, x: number, y: number, phase: "start" | "move" | "end") => void;
+  /** True once the layout has cooled and nothing is moving any more. */
+  isSettled: () => boolean;
 };
 
 export type GraphSimulationOptions = {
@@ -269,6 +271,10 @@ export function useGraphSimulation(
       positions,
       find: (x, y, radius) => simulationRef.current?.find(x, y, radius)?.id ?? null,
       hit: (x, y, slack) => nodeAt(positions.values(), x, y, slack),
+      isSettled: () => {
+        const simulation = simulationRef.current;
+        return !simulation || (simulation.alpha() < simulation.alphaMin() && draggingRef.current === null);
+      },
       drag: (id, x, y, phase) => {
         const simulation = simulationRef.current;
         if (!simulation) return;

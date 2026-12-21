@@ -84,6 +84,28 @@ async function pickInFinder(title: string) {
 }
 
 describe("GraphPage", () => {
+  it("keeps the control bar clear of the mobile menu button", async () => {
+    const realWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", {
+      value: 400,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      stubFetch();
+      renderPage();
+      const bar = await screen.findByTestId("graph-controls");
+      expect(bar.className).toContain("left-14");
+      expect(bar.className).not.toContain("left-3");
+    } finally {
+      Object.defineProperty(window, "innerWidth", {
+        value: realWidth,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
+
   it("shows a calm loading state before the data is in", async () => {
     stubFetch();
     renderPage();

@@ -2,6 +2,7 @@ import { Maximize2, Minus, Plus } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 
+import { useViewport } from "../../hooks/useViewport";
 import { treeEdges, type Graph, type GraphEdge } from "./buildGraph";
 import { copy } from "./copy";
 import { GraphCanvas, type GraphCanvasHandle } from "./GraphCanvas";
@@ -76,6 +77,8 @@ function GraphMap({ graph }: { graph: Graph }) {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const canvasRef = useRef<GraphCanvasHandle>(null);
+  // AppShell's fixed menu button covers the top-left corner on phones.
+  const mobile = useViewport() === "mobile";
   const [showOrphans, setShowOrphans] = useState(true);
   const [showTree, setShowTree] = useState(false);
 
@@ -161,7 +164,7 @@ function GraphMap({ graph }: { graph: Graph }) {
           )}
           <div
             data-testid="graph-controls"
-            className="absolute left-3 right-3 top-3 z-10 flex w-fit max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-x-4 gap-y-2 rounded-md border border-border bg-surface p-2 shadow"
+            className={`absolute ${mobile ? "left-14" : "left-3"} right-3 top-3 z-10 flex w-fit ${mobile ? "max-w-[calc(100%-4.25rem)]" : "max-w-[calc(100%-1.5rem)]"} flex-wrap items-center gap-x-4 gap-y-2 rounded-md border border-border bg-surface p-2 shadow`}
           >
             <PageFinder graph={visible} onPick={pickFromFinder} />
             <Switch label={copy.orphans} checked={showOrphans} onChange={setShowOrphans} testId="graph-orphans" />
