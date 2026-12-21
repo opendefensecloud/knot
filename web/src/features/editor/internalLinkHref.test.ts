@@ -319,6 +319,61 @@ describe("clicking internal links", () => {
     expect(navigate).toHaveBeenCalledExactlyOnceWith(`/doc/${ID}`);
   });
 
+  it.each([
+    ["a knot://doc link", DOC],
+    ["a page address", `${window.location.origin}/doc/${ID}`],
+  ])("leaves an unrouted mouse click on %s alone in edit mode, where it ends a drag-select", (_kind, href) => {
+    // In edit mode a press-drag-release inside one link selects text:
+    // ProseMirror leaves it unrouted (the pointer moved), the browser
+    // still fires `click` on the link, and contenteditable never follows
+    // the link, so there is nothing to cancel and nowhere to go.
+    const navigate = vi.fn();
+    editor = mount(navigate);
+    editor.commands.setContent(linkParagraph("the roadmap", href));
+    const pageAnchor = editor.view.dom.querySelector("a");
+    expect(pageAnchor).not.toBeNull();
+
+    nativeClick(pageAnchor!.firstElementChild ?? pageAnchor!, { detail: 1 });
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("leaves an unrouted mouse click that selected text alone in view mode", () => {
+    const navigate = vi.fn();
+    editor = mount(navigate);
+    editor.setEditable(false);
+    editor.commands.setContent(linkParagraph("the roadmap", `${window.location.origin}/doc/${ID}`));
+    const host = editor.view.dom.parentElement!;
+    document.body.appendChild(host);
+    try {
+      const pageAnchor = editor.view.dom.querySelector("a");
+      expect(pageAnchor).not.toBeNull();
+      window.getSelection()!.selectAllChildren(pageAnchor!);
+
+      nativeClick(pageAnchor!, { detail: 1 });
+      expect(navigate).not.toHaveBeenCalled();
+    } finally {
+      window.getSelection()!.removeAllRanges();
+      host.remove();
+    }
+  });
+
+  it("navigates once on a double-click of a routed link", () => {
+    // ProseMirror routes the first press through `handleClickOn` and the
+    // second through `handleDoubleClick`; the second `click` (detail 2)
+    // must not navigate again.
+    const navigate = vi.fn();
+    editor = mount(navigate);
+    editor.setEditable(false);
+    editor.commands.setContent(linkParagraph("the roadmap", `${window.location.origin}/doc/${ID}`));
+    const pageAnchor = editor.view.dom.querySelector("a");
+    expect(pageAnchor).not.toBeNull();
+
+    expect(clickOn(editor.view, pageAnchor!, 3, { detail: 1 })).toBe(true);
+    expect(nativeClick(pageAnchor!, { detail: 1 }).defaultPrevented).toBe(true);
+    expect(nativeClick(pageAnchor!, { detail: 2 }).defaultPrevented).toBe(true);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith(`/doc/${ID}`);
+  });
+
   it("navigates once when ProseMirror routed the click on mouseup", () => {
     const navigate = vi.fn();
     editor = mount(navigate);

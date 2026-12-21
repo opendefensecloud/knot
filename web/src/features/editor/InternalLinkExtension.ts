@@ -125,15 +125,24 @@ export const InternalLinkExtension = Extension.create<InternalLinkOptions, Inter
             // Not every click comes through `handleClickOn`: Enter on a
             // focused link (view mode) fires `click` alone (`detail` 0), and
             // ProseMirror skips `handleClickOn` when the pointer moved
-            // between mousedown and mouseup. Those are routed here.
+            // between mousedown and mouseup. Keyboard activations are routed
+            // here. Of the unrouted mouse clicks, only those in view mode
+            // that leave no text selected are: in edit mode a moved press is
+            // a drag-select, and contenteditable never follows the link, so
+            // there is nothing to cancel. A second click of a double-click
+            // (`detail` 2 and up) never navigates again: ProseMirror hands
+            // its press to `handleDoubleClick`, so the flag can't tell.
             click(view, event) {
-              const routedAlready = routedOnMouseup && event.detail !== 0;
+              const routedAlready = (routedOnMouseup && event.detail !== 0) || event.detail > 1;
               routedOnMouseup = false;
               if (!navigate) return false;
               const path = routedPath(event, origin);
               if (path === null) return false;
+              const fromMouse = event.detail !== 0;
+              if (fromMouse && !routedAlready && view.editable) return false;
               event.preventDefault();
-              if (!routedAlready) openInApp(navigate, path, view.dom);
+              if (routedAlready || (fromMouse && selectsText())) return false;
+              openInApp(navigate, path, view.dom);
               return false;
             },
           },
@@ -150,6 +159,13 @@ function openInApp(navigate: NavigateFunction, path: string, editorRoot: HTMLEle
   void navigate(path);
   const slug = headingOnOpenPage(path);
   if (slug) scrollToHeading(slug, editorRoot);
+}
+
+/** Whether the page has text selected: a mouse click that ends a selection
+ *  is the end of a drag, not a request to open the link. */
+function selectsText(): boolean {
+  const selection = window.getSelection();
+  return selection !== null && selection.rangeCount > 0 && !selection.isCollapsed;
 }
 
 /** The heading slug `path` names when it is the page already open plus a
