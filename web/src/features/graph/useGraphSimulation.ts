@@ -9,7 +9,7 @@ import {
   type SimulationLinkDatum,
   type SimulationNodeDatum,
 } from "d3-force";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 
 import type { Graph, GraphEdge } from "./buildGraph";
 import { nodeRadius } from "./graphDraw";
@@ -29,13 +29,17 @@ export type GraphSimulation = {
 export type GraphSimulationOptions = {
   /** Held at 0,0 and never dragged (the drawer's current page). */
   pinnedId: string | null;
-  /** Settle off-screen in one go instead of animating. */
+  /** Settle off-screen and draw once when done, instead of animating. */
   reducedMotion: boolean;
   /** Called after the positions change. */
   onTick: () => void;
 };
 
 const SETTLE_TICKS = 300;
+/** Node-ticks one frame may spend settling under reduced motion (about
+ *  15 ms on a laptop). A small graph settles at once; a large one spreads
+ *  its ticks over frames instead of freezing the page. */
+const SETTLE_WORK_PER_FRAME = 4000;
 /** Alpha for a reheat after a change to the graph or the pin. */
 const GENTLE_REHEAT = 0.3;
 /** Alpha target while a node is dragged. */
@@ -56,6 +60,34 @@ function structureKey(graph: Graph, extraEdges: readonly GraphEdge[]): string {
 
 function requestFrame(callback: () => void): number | null {
   return typeof window.requestAnimationFrame === "function" ? window.requestAnimationFrame(callback) : null;
+}
+
+/** Runs `SETTLE_TICKS` ticks off-screen, as many per frame as the work budget
+ *  allows, then cools the layout and calls `onSettled` once. The pending frame
+ *  is kept in `frameRef`, so whoever cancels that frame stops the settle. */
+function settleInChunks(
+  simulation: Simulation<SimNode, SimLink>,
+  frameRef: RefObject<number | null>,
+  onSettled: () => void,
+): void {
+  if (frameRef.current !== null) window.cancelAnimationFrame(frameRef.current);
+  const ticksPerFrame = Math.max(1, Math.floor(SETTLE_WORK_PER_FRAME / Math.max(1, simulation.nodes().length)));
+  let remaining = SETTLE_TICKS;
+  const chunk = () => {
+    frameRef.current = null;
+    while (remaining > 0) {
+      const ticks = Math.min(remaining, ticksPerFrame);
+      simulation.tick(ticks);
+      remaining -= ticks;
+      if (remaining > 0) {
+        frameRef.current = requestFrame(chunk);
+        if (frameRef.current !== null) return;
+      }
+    }
+    simulation.alpha(0);
+    onSettled();
+  };
+  chunk();
 }
 
 /** A `d3-force` layout of `graph` plus `extraEdges`. Positions live in a
@@ -168,9 +200,12 @@ export function useGraphSimulation(
     stepRef.current = step;
 
     if (reducedMotion) {
-      if (simulation.alpha() >= simulation.alphaMin()) simulation.tick(SETTLE_TICKS);
-      simulation.alpha(0);
-      onTickRef.current();
+      if (simulation.alpha() >= simulation.alphaMin()) {
+        settleInChunks(simulation, frameRef, () => onTickRef.current());
+      } else {
+        simulation.alpha(0);
+        onTickRef.current();
+      }
     } else if (simulation.alpha() >= simulation.alphaMin()) {
       frameRef.current = requestFrame(step);
     } else {
@@ -204,11 +239,16 @@ export function useGraphSimulation(
         node.y = y;
         if (reducedMotionRef.current) {
           draggingRef.current = phase === "end" ? null : id;
-          if (phase === "end") {
-            simulation.alpha(GENTLE_REHEAT).tick(SETTLE_TICKS);
-            simulation.alpha(0);
+          // Hold everything still while a dot is dragged; settle after the drop.
+          if (phase === "start" && frameRef.current !== null) {
+            window.cancelAnimationFrame(frameRef.current);
+            frameRef.current = null;
           }
           onTickRef.current();
+          if (phase === "end") {
+            simulation.alpha(GENTLE_REHEAT);
+            settleInChunks(simulation, frameRef, () => onTickRef.current());
+          }
           return;
         }
         if (phase === "start") {

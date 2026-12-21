@@ -60,7 +60,9 @@ function pixelRatio(): number {
   return window.devicePixelRatio || 1;
 }
 
-type Press = { id: string | null; startX: number; startY: number; dragging: boolean };
+/** One pointer's press. Other pointers (a second finger) are ignored until
+ *  it ends, so they can never strand a drag. */
+type Press = { pointerId: number; id: string | null; startX: number; startY: number; dragging: boolean };
 
 /** The page graph on one `<canvas>`: a force layout, pan and zoom, hover
  *  highlighting, click to select, click again (or Enter) to open. Shared by
@@ -319,17 +321,27 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
     [graph, positions],
   );
 
+  /** The current press if `event` belongs to it. */
+  const pressOf = (event: PointerEvent<HTMLCanvasElement>): Press | null => {
+    const press = pressRef.current;
+    return press && press.pointerId === event.pointerId ? press : null;
+  };
+
   const onPointerDown = (event: PointerEvent<HTMLCanvasElement>) => {
     if (event.button !== 0) return;
+    const current = pressRef.current;
+    // A press on a dot holds capture and always ends in up, cancel or lost
+    // capture; a background press has nothing to end, so a new one replaces it.
+    if (current && current.id !== null && current.pointerId !== event.pointerId) return;
     const id = hitTest(event.clientX, event.clientY);
-    pressRef.current = { id, startX: event.clientX, startY: event.clientY, dragging: false };
+    pressRef.current = { pointerId: event.pointerId, id, startX: event.clientX, startY: event.clientY, dragging: false };
     if (id !== null) event.currentTarget.setPointerCapture?.(event.pointerId);
   };
 
   const onPointerMove = (event: PointerEvent<HTMLCanvasElement>) => {
-    const press = pressRef.current;
-    if (press) {
-      if (press.id === null) return; // d3-zoom is panning
+    if (pressRef.current) {
+      const press = pressOf(event);
+      if (!press || press.id === null) return; // another pointer, or d3-zoom is panning
       const [graphX, graphY] = toGraph(event.clientX, event.clientY);
       if (press.dragging) {
         simulation.drag(press.id, graphX, graphY, "move");
@@ -349,9 +361,9 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
   };
 
   const onPointerUp = (event: PointerEvent<HTMLCanvasElement>) => {
-    const press = pressRef.current;
-    pressRef.current = null;
+    const press = pressOf(event);
     if (!press) return;
+    pressRef.current = null;
     if (press.dragging && press.id !== null) {
       const [graphX, graphY] = toGraph(event.clientX, event.clientY);
       simulation.drag(press.id, graphX, graphY, "end");
@@ -364,10 +376,12 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
     else onSelect(press.id);
   };
 
+  /** Pointer cancelled or capture lost: end the press without a click. */
   const onPointerCancel = (event: PointerEvent<HTMLCanvasElement>) => {
-    const press = pressRef.current;
+    const press = pressOf(event);
+    if (!press) return;
     pressRef.current = null;
-    if (press?.dragging && press.id !== null) {
+    if (press.dragging && press.id !== null) {
       const [graphX, graphY] = toGraph(event.clientX, event.clientY);
       simulation.drag(press.id, graphX, graphY, "end");
     }
@@ -398,6 +412,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerCancel}
+      onLostPointerCapture={onPointerCancel}
       onPointerLeave={onPointerLeave}
       onKeyDown={onKeyDown}
     />

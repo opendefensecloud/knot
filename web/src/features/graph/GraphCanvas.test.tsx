@@ -260,6 +260,50 @@ describe("GraphCanvas", () => {
     expect(onTick).toHaveBeenCalledTimes(frames);
   });
 
+  describe("reduced motion on a large graph", () => {
+    const CHAIN_LENGTH = 400;
+    const ids = Array.from({ length: CHAIN_LENGTH }, (_, index) => `n${index}`);
+    const CHAIN = graphOf(
+      ids,
+      ids.slice(1).map<[string, string]>((id, index) => [ids[index]!, id]),
+    );
+
+    it("settles in chunks over several frames and draws once when done", () => {
+      const pending = queueFrames();
+      const onTick = vi.fn();
+      const probe = renderProbe({ graph: CHAIN, reducedMotion: true, onTick });
+      // Not one blocking 300-tick call: the rest waits for the next frame.
+      expect(onTick).not.toHaveBeenCalled();
+      expect(pending.size).toBe(1);
+      const frames = drain(pending);
+      expect(frames).toBeGreaterThan(1);
+      expect(pending.size).toBe(0);
+      expect(onTick).toHaveBeenCalledTimes(1);
+      for (const { x, y } of probe.simulation().positions.values()) {
+        expect(Number.isFinite(x)).toBe(true);
+        expect(Number.isFinite(y)).toBe(true);
+      }
+    });
+
+    it("re-settles in chunks after a drop instead of blocking", () => {
+      const pending = queueFrames();
+      const onTick = vi.fn();
+      const probe = renderProbe({ graph: CHAIN, reducedMotion: true, onTick });
+      drain(pending);
+      onTick.mockClear();
+      act(() => {
+        probe.simulation().drag("n7", 300, 300, "start");
+        probe.simulation().drag("n7", 320, 300, "end");
+      });
+      expect(pending.size).toBe(1);
+      const callsAtDrop = onTick.mock.calls.length;
+      drain(pending);
+      expect(pending.size).toBe(0);
+      expect(onTick).toHaveBeenCalledTimes(callsAtDrop + 1);
+      expect(snapshot(probe.simulation().positions).get("n7")).toEqual({ x: 320, y: 300 });
+    });
+  });
+
   describe("pointer and keyboard", () => {
     // Without layout (jsdom) the view transform is the identity, so screen
     // 0,0 is graph 0,0, where the pinned centre sits.
@@ -296,6 +340,34 @@ describe("GraphCanvas", () => {
       fireEvent.pointerDown(canvas, { clientX: 5000, clientY: 5000, button: 0, pointerId: 1 });
       fireEvent.pointerUp(canvas, { clientX: 5001, clientY: 5000, button: 0, pointerId: 1 });
       expect(view.onSelect).toHaveBeenCalledWith(null);
+    });
+
+    it("a second pointer does not strand the first pointer's drag", () => {
+      // One unpinned node: the centre force holds it at 0,0 once settled.
+      const pending = queueFrames();
+      renderCanvas({ graph: graphOf(["a"], []) });
+      drain(pending);
+      const canvas = screen.getByRole("img");
+      fireEvent.pointerDown(canvas, { clientX: 0, clientY: 0, button: 0, pointerId: 1 });
+      fireEvent.pointerMove(canvas, { clientX: 20, clientY: 0, button: 0, pointerId: 1 });
+      fireEvent.pointerDown(canvas, { clientX: 5000, clientY: 5000, button: 0, pointerId: 2 });
+      fireEvent.pointerMove(canvas, { clientX: 5010, clientY: 5000, button: 0, pointerId: 2 });
+      fireEvent.pointerUp(canvas, { clientX: 20, clientY: 0, button: 0, pointerId: 1 });
+      fireEvent.pointerUp(canvas, { clientX: 5010, clientY: 5000, button: 0, pointerId: 2 });
+      drain(pending);
+      expect(pending.size).toBe(0);
+    });
+
+    it("losing pointer capture ends a drag", () => {
+      const pending = queueFrames();
+      renderCanvas({ graph: graphOf(["a"], []) });
+      drain(pending);
+      const canvas = screen.getByRole("img");
+      fireEvent.pointerDown(canvas, { clientX: 0, clientY: 0, button: 0, pointerId: 1 });
+      fireEvent.pointerMove(canvas, { clientX: 20, clientY: 0, button: 0, pointerId: 1 });
+      fireEvent.lostPointerCapture(canvas, { clientX: 20, clientY: 0, pointerId: 1 });
+      drain(pending);
+      expect(pending.size).toBe(0);
     });
 
     it("Enter with a selection opens it", () => {
