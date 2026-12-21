@@ -1733,32 +1733,66 @@ async fn sweep_adds_address_links_to_pages_indexed_by_the_previous_version() {
 
 /// A short-link lookup that fails during a refresh must not leave the page
 /// current with its short links missing: nothing is written and the page is
-/// stale again, so the sweep retries it.
+/// stale again, so the sweep retries it. The page also holds a `knot://doc`
+/// link and an address link, which need no lookup, and an earlier refresh
+/// indexed its short link: a partial write would replace that edge with the
+/// other two.
 #[tokio::test(flavor = "multi_thread")]
 async fn sweep_leaves_a_page_stale_when_its_short_link_lookup_fails() {
     let mut h = Harness::new().await;
     let short_links = h.flaky_short_links();
     short_links.fail.fail_next(1);
-    let target_page = h.empty_page("a").await;
-    // The target is current, so the sweep leaves it alone and the failing
-    // lookup is the source's.
-    h.seed_cache(target_page, RENDERER_VERSION, "").await;
-    let target_seq = h.latest_seq(target_page).await;
-    h.seed_index_seq(target_page, target_seq).await;
+    let doc_link_target = h.empty_page("a").await;
+    let address_target = h.empty_page("b").await;
+    let short_link_target = h.empty_page("c").await;
+    // The targets are current, so the sweep leaves them alone and the
+    // failing lookup is the source's.
+    for target in [doc_link_target, address_target, short_link_target] {
+        h.seed_cache(target, RENDERER_VERSION, "").await;
+        let target_seq = h.latest_seq(target).await;
+        h.seed_index_seq(target, target_seq).await;
+    }
     let code = PgShortLinkStore::new(h.pool().clone())
-        .get_or_create(target_page, h.user)
+        .get_or_create(short_link_target, h.user)
         .await
         .unwrap()
         .code;
-    let source_page = h
-        .page("b", &format!("[l](http://localhost:3000/{code})\n"))
-        .await;
+    let source_page = h.empty_page("d").await;
+    let earlier_seq = h.latest_seq(source_page).await;
+    let earlier_write = PgLinkStore::new(h.pool().clone())
+        .replace_for_doc(
+            h.ws,
+            source_page,
+            &[short_link_target],
+            IndexSeq::from_update_seq(earlier_seq),
+        )
+        .await
+        .unwrap();
+    assert_eq!(earlier_write, IndexWrite::Written);
+    h.fill(
+        source_page,
+        &format!(
+            "[d](knot://doc/{doc_link_target})\n\n\
+             [a](http://localhost:3000/doc/{address_target})\n\n\
+             [s](http://localhost:3000/{code})\n"
+        ),
+    )
+    .await;
 
     h.start_sweep();
     // The refresh writes the render, then fails to look up the short link.
     h.wait_until_marked_stale(source_page, || short_links.fail.failed())
         .await;
-    assert!(h.links().await.is_empty());
+    assert_eq!(
+        h.links().await,
+        [(source_page, short_link_target)],
+        "the failed refresh wrote some of the page's links"
+    );
+    assert_eq!(
+        h.index_seq(source_page, IndexKind::Links).await,
+        Some(earlier_seq),
+        "the failed refresh claimed the link index"
+    );
 
     // The next pass's query finds the page again, and a refresh that
     // succeeds writes the links and marks it current.
@@ -1768,7 +1802,13 @@ async fn sweep_leaves_a_page_stale_when_its_short_link_lookup_fails() {
         .await
         .unwrap();
     assert_eq!(h.cache_row(source_page).await.unwrap().0, RENDERER_VERSION);
-    assert_eq!(h.links().await, [(source_page, target_page)]);
+    let mut expected_links = vec![
+        (source_page, doc_link_target),
+        (source_page, address_target),
+        (source_page, short_link_target),
+    ];
+    expected_links.sort();
+    assert_eq!(h.links().await, expected_links);
 }
 
 /// A page deleted after its render was written and before its indexes are

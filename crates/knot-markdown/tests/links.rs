@@ -209,3 +209,13 @@ fn instance_links_dedupe_in_first_appearance_order() {
     assert_eq!(found.page_ids, vec![second_id, first_id]);
     assert_eq!(found.short_codes, vec!["aB3cdE2"]);
 }
+
+/// Version 4 is the bump that makes every instance re-index its pages once,
+/// so links written as addresses or short links before the upgrade reach
+/// the page graph (spec 2026-12-21-page-graph-followups-design.md, section
+/// 3). The sweep test seeds `RENDERER_VERSION - 1`, which stays green if the
+/// bump is lost (say, in a rebase onto a main still at 3); this does not.
+#[test]
+fn renderer_version_is_raised_for_the_address_link_reindex() {
+    assert_eq!(knot_markdown::RENDERER_VERSION, 4);
+}

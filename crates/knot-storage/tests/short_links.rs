@@ -191,8 +191,19 @@ async fn resolve_many_matches_codes_exactly() {
     assert_eq!(exact[0].doc_id, f.doc);
 }
 
+/// No codes means no query: the answer comes back even with the pool
+/// closed. A refresh of a page without short links never touches the
+/// database for them.
 #[tokio::test(flavor = "multi_thread")]
 async fn resolve_many_of_nothing_is_empty() {
     let f = setup().await;
+    f.pool.close().await;
+    assert!(
+        f.links
+            .resolve_many(&["aB3cdE2".to_string()])
+            .await
+            .is_err(),
+        "the closed pool still answered a query"
+    );
     assert!(f.links.resolve_many(&[]).await.unwrap().is_empty());
 }
