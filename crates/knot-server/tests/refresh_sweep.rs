@@ -19,8 +19,8 @@ use knot_auth::Hasher;
 use knot_crdt::{Rooms, SnapshotPolicy, YrsEngine};
 use knot_markdown::RENDERER_VERSION;
 use knot_server::routes::api::markdown::{
-    MAX_DETACHED_REFRESHES, RefreshError, export_markdown_only, refresh_markdown_and_index,
-    refresh_markdown_and_index_detached,
+    MAX_DETACHED_REFRESHES, RefreshError, export_markdown_only, index_copied_tasks,
+    refresh_markdown_and_index, refresh_markdown_and_index_detached,
 };
 use knot_server::{AppState, router_with_state};
 use knot_storage::{
@@ -485,6 +485,37 @@ impl Harness {
         });
         self.state.links = Some(links.clone());
         links
+    }
+
+    /// A second member of the workspace, an editor; returns their id.
+    async fn member(&self, email: &str) -> Uuid {
+        let member = self
+            .state
+            .users
+            .as_ref()
+            .unwrap()
+            .create_local(email, "Bob", "$h$")
+            .await
+            .unwrap();
+        self.state
+            .workspaces
+            .as_ref()
+            .unwrap()
+            .add_member(self.ws, member.id, WorkspaceRole::Editor)
+            .await
+            .unwrap();
+        member.id
+    }
+
+    /// How many `task_assigned` notifications `user` has.
+    async fn assignments_notified(&self, user: Uuid) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM notifications WHERE user_id = $1 AND kind = 'task_assigned'",
+        )
+        .bind(user)
+        .fetch_one(self.pool())
+        .await
+        .unwrap()
     }
 
     /// Whether `doc`'s row is still in `documents`.
@@ -1701,6 +1732,45 @@ async fn a_refresh_killed_between_its_link_and_task_writes_leaves_the_page_stale
     assert_eq!(h.index_seq(doc, IndexKind::Tasks).await, Some(rendered_seq));
     let stale = h.stale_ids().await;
     assert!(stale.is_empty(), "still swept on every pass: {stale:?}");
+}
+
+/// A page created by a workspace import or from a template, which a teammate
+/// opened while it was still empty: the editor's first update and its refresh
+/// wrote the page's (empty) task index at a seq above 0. The copied tasks
+/// still land, so the refresh after the copied content arrives finds them
+/// recorded and notifies nobody about them.
+#[tokio::test(flavor = "multi_thread")]
+async fn copied_tasks_land_after_the_empty_page_was_refreshed() {
+    let h = Harness::new().await;
+    let bob = h.member("bob@example.com").await;
+    let doc = h.empty_page("a").await;
+    h.fill(doc, "\n").await;
+    refresh_markdown_and_index(&h.state, doc, None)
+        .await
+        .unwrap();
+    let empty_page_seq = h.latest_seq(doc).await;
+    assert!(empty_page_seq > 0);
+    assert_eq!(
+        h.index_seq(doc, IndexKind::Tasks).await,
+        Some(empty_page_seq)
+    );
+
+    let copied = format!("- [ ] [Bob](knot://user/{bob}) ship it\n");
+    let (page, _) = knot_markdown::from_markdown::parse(&copied).unwrap();
+    index_copied_tasks(&h.state, doc, &page).await;
+    let copied_rows = h.task_rows(doc).await;
+    assert_eq!(tuples(&copied_rows), owned(&[(0, "ship it", false)]));
+    assert_eq!(copied_rows[0].assignee_user_id, Some(bob));
+
+    h.replace_content(doc, &copied).await;
+    refresh_markdown_and_index(&h.state, doc, Some(h.user))
+        .await
+        .unwrap();
+    assert_eq!(
+        tuples(&h.task_rows(doc).await),
+        owned(&[(0, "ship it", false)])
+    );
+    assert_eq!(h.assignments_notified(bob).await, 0);
 }
 
 /// Two refreshes of one page that finish in the wrong order: the older one,

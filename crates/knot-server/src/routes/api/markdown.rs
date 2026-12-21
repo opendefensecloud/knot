@@ -335,17 +335,50 @@ pub(crate) async fn refresh_markdown_from(
 /// to the room (from-template, workspace import), so they arrive assigned
 /// without notifying anyone: the reindex that follows the room's update
 /// finds them already recorded. Best effort; failures are logged.
-pub(crate) async fn index_copied_tasks(
-    state: &AppState,
-    doc_id: Uuid,
-    page: &knot_crdt::DocHandle,
-) {
+///
+/// The write claims the page's latest stored seq ([`copied_tasks_seq`]), not
+/// 0. The page was just created, but it can already have been refreshed at a
+/// later seq while it was empty: a teammate who opens it makes the editor
+/// store a first paragraph, and the worker refreshes it. At that seq the copy
+/// still lands; at 0 it would be skipped, and the refresh after the content
+/// arrives would then notify every assignee of a copied task.
+///
+/// Two cases are left (see the outcome doc's Deferred list):
+/// - A refresh of the empty page at the *same* seq that commits after the
+///   copy still deletes the copied rows (`<=`): a sweep pass that boots the
+///   empty page at 0 while an import copies into it, or a refresh at the
+///   editor's seq that has rendered but not yet written. The content's own
+///   refresh then notifies the assignees. Only a copy taken after the room
+///   applied the content, at its seq, would close this.
+/// - A refresh that commits between this read and the room's apply, at a
+///   seq above it (the editor's first update landing in those
+///   milliseconds), skips the copy the same way.
+pub async fn index_copied_tasks(state: &AppState, doc_id: Uuid, page: &knot_crdt::DocHandle) {
     if let (Some(tasks), Some(docs)) = (state.tasks.as_deref(), state.docs.as_deref()) {
         let copy = TaskIndex::Write(knot_storage::TaskWrite::Copy);
-        // The page was just created, so its only refresh so far, if any, is
-        // the empty page's at seq 0: a write at 0 follows that one and still
-        // lands, and a refresh of the copied content, at a later seq, wins.
-        index_tasks(tasks, docs, doc_id, page, copy, IndexSeq::NEW_PAGE).await;
+        let seq = copied_tasks_seq(state, doc_id).await;
+        index_tasks(tasks, docs, doc_id, page, copy, seq).await;
+    }
+}
+
+/// The seq a copied page's task write claims: the page's latest stored
+/// `doc_updates.seq`, which no refresh of the page so far can be ahead of,
+/// or [`IndexSeq::NEW_PAGE`] (0) for a page with no update yet. When the
+/// seq can't be read, 0: the copy then lands unless a refresh already wrote.
+async fn copied_tasks_seq(state: &AppState, doc_id: Uuid) -> IndexSeq {
+    use knot_storage::UpdatesStore as _;
+    let Some(pool) = state.pool.as_ref() else {
+        return IndexSeq::NEW_PAGE;
+    };
+    match knot_storage::PgUpdatesStore::new(pool.clone())
+        .max_seq(doc_id)
+        .await
+    {
+        Ok(latest_seq) => IndexSeq::from_update_seq(latest_seq),
+        Err(e) => {
+            tracing::warn!(error=?e, %doc_id, "copied tasks: reading the page's seq failed");
+            IndexSeq::NEW_PAGE
+        }
     }
 }
 
