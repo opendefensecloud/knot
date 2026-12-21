@@ -1,8 +1,9 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import React, { useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import React, { useEffect, useState } from "react";
+import { Navigate, useLocation } from "react-router-dom";
 
 import { authApi } from "../../auth/session.api";
+import { useFinishSignIn } from "../../auth/useFinishSignIn";
 import { limitErrorText } from "../../lib/limitErrors";
 
 export default function LoginPage() {
@@ -10,11 +11,11 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const nav = useNavigate();
   const loc = useLocation();
   const qc = useQueryClient();
+  const { finish, done } = useFinishSignIn();
 
-  const state = loc.state as { from?: string; sessionEnded?: boolean } | null;
+  const state = loc.state as { from?: string; sessionEnded?: boolean; signedOut?: boolean } | null;
   const from = state?.from ?? "/";
   // The SSO round-trip leaves the SPA, so the target travels to the server,
   // which checks it and redirects there after the callback.
@@ -28,13 +29,27 @@ export default function LoginPage() {
   const setupAvailable = config?.setup_available ?? false;
   const passwordLogin = config?.password_login_enabled ?? true;
 
+  // After "Sign out": the session is asked again only now that this page is
+  // shown. Asked earlier, the answer could reach the page being left, which
+  // would take it for a session that ended.
+  const signedOut = state?.signedOut ?? false;
+  useEffect(() => {
+    if (!signedOut) return;
+    // The session query stays: SessionProvider is subscribed to it, and a
+    // removed query no longer hears `invalidateQueries`.
+    qc.removeQueries({ predicate: (query) => query.queryKey[0] !== "session" });
+    // Not `cancelRefetch: false`: a check that started before the sign-out
+    // could still answer with the user who just left.
+    void qc.invalidateQueries({ queryKey: ["session"] });
+  }, [signedOut, qc]);
+
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError(null);
     const r = await authApi.login(email, password);
-    setBusy(false);
     if ("error" in r) {
+      setBusy(false);
       setError(
         limitErrorText(r.error)
           ?? (r.error.code === "auth.invalid_credentials" ? "Invalid email or password." : "Login failed."),
@@ -44,9 +59,13 @@ export default function LoginPage() {
     // Whatever the last user's pages left in the cache (a session that ended
     // clears nothing): this may be someone else.
     qc.removeQueries({ type: "inactive" });
-    await qc.invalidateQueries({ queryKey: ["session"] });
-    await nav(from, { replace: true });
+    if (!(await finish())) {
+      setBusy(false);
+      setError("Login failed.");
+    }
   }
+
+  if (done) return <Navigate to={from} replace />;
 
   return (
     <main className="min-h-dvh flex items-center justify-center px-4 bg-bg">

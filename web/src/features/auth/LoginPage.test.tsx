@@ -1,11 +1,18 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, cleanup, fireEvent } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { SessionProvider } from "../../auth/SessionContext";
 import { authApi } from "../../auth/session.api";
 import LoginPage from "./LoginPage";
 
+// Nobody is signed in.
+beforeEach(() => {
+  vi.spyOn(authApi, "session").mockResolvedValue({
+    error: { code: "auth.session_required", message: "", details: {}, status: 401 },
+  });
+});
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
@@ -15,9 +22,11 @@ function renderLogin() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={qc}>
-      <MemoryRouter>
-        <LoginPage />
-      </MemoryRouter>
+      <SessionProvider>
+        <MemoryRouter>
+          <LoginPage />
+        </MemoryRouter>
+      </SessionProvider>
     </QueryClientProvider>,
   );
 }

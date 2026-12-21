@@ -1,11 +1,18 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { SessionProvider } from "../../auth/SessionContext";
 import { authApi } from "../../auth/session.api";
 import SetupPage from "./SetupPage";
 
+// Nobody is signed in.
+beforeEach(() => {
+  vi.spyOn(authApi, "session").mockResolvedValue({
+    error: { code: "auth.session_required", message: "", details: {}, status: 401 },
+  });
+});
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
@@ -18,9 +25,11 @@ describe("SetupPage when setup is rate limited", () => {
     });
     render(
       <QueryClientProvider client={new QueryClient()}>
-        <MemoryRouter>
-          <SetupPage />
-        </MemoryRouter>
+        <SessionProvider>
+          <MemoryRouter>
+            <SetupPage />
+          </MemoryRouter>
+        </SessionProvider>
       </QueryClientProvider>,
     );
     const form = screen.getByTestId("setup-form");

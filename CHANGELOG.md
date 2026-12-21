@@ -8,6 +8,12 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 
 ## [Unreleased]
 
+### Fixed
+- Signing in, or finishing the first-run setup, sometimes led straight back
+  to the login page although it had worked; signing in again got through.
+  Signing out sometimes showed "Your session has ended" instead of the
+  normal login page.
+
 ## [0.14.0] - 2026-12-20
 
 knot can now be shared memory for AI agents: they connect over MCP to
