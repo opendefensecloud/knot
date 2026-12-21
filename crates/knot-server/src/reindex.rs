@@ -13,7 +13,9 @@
 //!
 //! With [`spawn_with_sweep`], the worker also refreshes the cached Markdown
 //! an older renderer wrote, and the task rows and page links of those pages
-//! (P17): a page nobody edits after an upgrade would otherwise keep its old
+//! (P17), and of pages whose links or tasks are behind their render (a
+//! refresh that died between the two writes, or one that ran before the
+//! index guard existed): a page nobody edits after an upgrade would otherwise keep its old
 //! render in zip exports, public shares and search, its old task rows, and
 //! no entry in the page graph. Each tick
 //! it takes a few stale pages, in id order, and refreshes them through the

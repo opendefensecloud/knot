@@ -677,10 +677,25 @@ async fn has_renderer_version(pool: &PgPool) -> bool {
     .expect("look up renderer_version")
 }
 
+/// Whether the database has `doc_index_seqs`, the guard table the sweep's
+/// query joins. A backup from 0.14.0 has the renderer column but not this.
+async fn has_index_seqs(pool: &PgPool) -> bool {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM information_schema.tables
+              WHERE table_schema = current_schema()
+                AND table_name = 'doc_index_seqs')",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("look up doc_index_seqs")
+}
+
 /// The live pages the refresh sweep would render again: those the sweep's
-/// own query finds, or, before the upgrade, every live page.
+/// own query finds, or, before the upgrade (no renderer version, or no index
+/// guard table), every live page.
 async fn stale_pages(pool: &PgPool, renderer_version_column: bool) -> usize {
-    if renderer_version_column {
+    if renderer_version_column && has_index_seqs(pool).await {
         return PgMarkdownCache::new(pool.clone())
             .stale_ids(RENDERER_VERSION, None, i64::MAX)
             .await
@@ -1432,6 +1447,11 @@ async fn real_data_compat_runs_on_a_seeded_db() {
     .execute(&db.pool)
     .await
     .unwrap();
+    sqlx::query("INSERT INTO doc_index_seqs (doc_id, indexed_at_seq) VALUES ($1, 1)")
+        .bind(healthy_id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
 
     let pool = read_only_pool(&db.url).await;
     let report = compat_report(&pool).await;
@@ -1698,6 +1718,34 @@ async fn db_before_the_upgrade() -> (String, PgPool) {
         .await
         .expect("migrate to the previous release");
     (url, pool)
+}
+
+/// A backup from 0.14.0 has `renderer_version` but no guard table: the sweep's
+/// query can't run on it, so the check counts every live page as stale
+/// instead of panicking.
+#[tokio::test]
+async fn real_data_compat_counts_every_page_stale_before_the_guard_table() {
+    let (url, pool) = knot_test_support::migrate::bare_db(2).await;
+    knot_test_support::migrate::migrate_up_to(&pool, 20261220120000).await;
+    let seed = Seed::new(&pool).await;
+    let (healthy, _) = knot_markdown::from_markdown::parse(HEALTHY).unwrap();
+    let healthy_id = seed.page(None, "a", Some(&healthy)).await;
+    sqlx::query(
+        "INSERT INTO doc_markdown_cache
+             (doc_id, rendered_at_seq, markdown_text, renderer_version)
+         VALUES ($1, 1, $2, $3)",
+    )
+    .bind(healthy_id)
+    .bind(HEALTHY)
+    .bind(RENDERER_VERSION)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let report = compat_report(&read_only_pool(&url).await).await;
+
+    assert!(report.renderer_version_column);
+    assert_eq!(report.stale_pages, 1);
 }
 
 /// On a database from before the upgrade, every live page is stale, and the

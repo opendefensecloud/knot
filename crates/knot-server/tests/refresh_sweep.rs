@@ -188,6 +188,28 @@ impl Harness {
         .unwrap();
     }
 
+    /// A guard row at `seq`, as a refresh that indexed `doc` at `seq` leaves.
+    async fn seed_index_seq(&self, doc: Uuid, seq: i64) {
+        sqlx::query(
+            "INSERT INTO doc_index_seqs (doc_id, indexed_at_seq) VALUES ($1, $2)
+             ON CONFLICT (doc_id) DO UPDATE SET indexed_at_seq = EXCLUDED.indexed_at_seq",
+        )
+        .bind(doc)
+        .bind(seq)
+        .execute(self.pool())
+        .await
+        .unwrap();
+    }
+
+    /// The seq `doc`'s guard row holds, if it has one.
+    async fn index_seq(&self, doc: Uuid) -> Option<i64> {
+        sqlx::query_scalar("SELECT indexed_at_seq FROM doc_index_seqs WHERE doc_id = $1")
+            .bind(doc)
+            .fetch_optional(self.pool())
+            .await
+            .unwrap()
+    }
+
     /// The page's task rows as the edit path writes them, last written
     /// `LONG_AGO`. At `SEQ_ZERO`: callers seed before any refresh of `doc`.
     async fn seed_tasks(&self, doc: Uuid, tasks: &[(i32, &str, bool)]) {
@@ -782,6 +804,8 @@ async fn sweep_rerenders_stale_rows_and_reindexes_tasks() {
     // A row the current renderer wrote.
     let fresh = h.page("c", "fresh\n").await;
     h.seed_cache(fresh, RENDERER_VERSION, "fresh\n").await;
+    let fresh_seq = h.latest_seq(fresh).await;
+    h.seed_index_seq(fresh, fresh_seq).await;
 
     h.start_sweep();
     h.wait_until_rendered(&[broken, open]).await;
@@ -1263,6 +1287,42 @@ async fn sweep_fills_links_for_pages_rendered_by_an_older_version() {
     assert_eq!(h.links().await, [(source, target)]);
 }
 
+/// A page refreshed by 0.14.0, or whose refresh died after its cache write,
+/// has a current render and no guard row. The sweep indexes it once and then
+/// leaves it alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn sweep_reindexes_a_page_whose_indexes_are_behind_its_cache() {
+    let mut h = Harness::new().await;
+    let target = h.empty_page("a").await;
+    h.seed_index_seq(target, 0).await;
+    h.seed_cache(target, RENDERER_VERSION, "").await;
+    let markdown = format!("[t](knot://doc/{target})\n");
+    let source = h.page("b", &markdown).await;
+    h.seed_cache(source, RENDERER_VERSION, &markdown).await;
+
+    h.start_sweep();
+    let deadline = tokio::time::Instant::now() + DEADLINE;
+    while h.links().await != [(source, target)] {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the links are not filled: {:?}",
+            h.links().await
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    assert_eq!(h.index_seq(source).await, Some(h.latest_seq(source).await));
+    let stale = h
+        .state
+        .markdown_cache
+        .as_ref()
+        .unwrap()
+        .stale_ids(RENDERER_VERSION, None, 10)
+        .await
+        .unwrap();
+    assert!(stale.is_empty(), "still swept on every pass: {stale:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn sweep_leaves_a_page_stale_when_its_link_write_fails() {
     let mut h = Harness::new().await;
@@ -1272,6 +1332,8 @@ async fn sweep_leaves_a_page_stale_when_its_link_write_fails() {
     // The target is current, so the sweep leaves it alone and the failing
     // write is the source's.
     h.seed_cache(target, RENDERER_VERSION, "").await;
+    let target_seq = h.latest_seq(target).await;
+    h.seed_index_seq(target, target_seq).await;
     let source = h.page("b", &format!("[t](knot://doc/{target})\n")).await;
 
     h.start_sweep();

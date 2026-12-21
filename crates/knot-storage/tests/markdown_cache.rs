@@ -100,6 +100,20 @@ impl Pages {
             .id
     }
 
+    /// Gives the page a guard row at `seq`, as a refresh that indexed its
+    /// links and tasks at `seq` leaves.
+    async fn indexed(&self, doc: uuid::Uuid, seq: i64) {
+        sqlx::query(
+            "INSERT INTO doc_index_seqs (doc_id, indexed_at_seq) VALUES ($1, $2)
+             ON CONFLICT (doc_id) DO UPDATE SET indexed_at_seq = EXCLUDED.indexed_at_seq",
+        )
+        .bind(doc)
+        .bind(seq)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+    }
+
     /// The renderer version stored with the page's cache row.
     async fn version(&self, doc: uuid::Uuid) -> i32 {
         sqlx::query_scalar("SELECT renderer_version FROM doc_markdown_cache WHERE doc_id = $1")
@@ -119,6 +133,8 @@ async fn stale_ids_returns_old_renders_only_and_pages_by_cursor() {
     let archived = p.page("d").await;
     p.cache.put(legacy, 1, "old").await.unwrap();
     assert!(p.cache.put_rendered(fresh, 1, "new", 2).await.unwrap());
+    p.indexed(legacy, 1).await;
+    p.indexed(fresh, 1).await;
     p.cache.put(archived, 1, "old").await.unwrap();
     p.docs.archive(p.ws, archived, p.user).await.unwrap();
 
@@ -149,6 +165,7 @@ async fn legacy_put_marks_row_stale() {
     let p = Pages::new().await;
     let doc = p.page("a").await;
     assert!(p.cache.put_rendered(doc, 1, "new", 2).await.unwrap());
+    p.indexed(doc, 2).await;
     assert_eq!(p.version(doc).await, 2);
     assert!(p.cache.stale_ids(2, None, 10).await.unwrap().is_empty());
 
@@ -207,6 +224,7 @@ async fn mark_stale_makes_a_current_row_stale_again() {
     let p = Pages::new().await;
     let doc = p.page("a").await;
     assert!(p.cache.put_rendered(doc, 3, "three", 2).await.unwrap());
+    p.indexed(doc, 3).await;
     let written = p.cache.get(doc).await.unwrap().unwrap();
 
     p.cache.mark_stale(doc).await.unwrap();
@@ -220,6 +238,30 @@ async fn mark_stale_makes_a_current_row_stale_again() {
     let unrendered = p.page("b").await;
     p.cache.mark_stale(unrendered).await.unwrap();
     assert!(p.cache.get(unrendered).await.unwrap().is_none());
+}
+
+/// A page is stale when its links and tasks were indexed at a seq below its
+/// render's, or never: a page refreshed by 0.14.0, or one whose refresh died
+/// after its cache write.
+#[tokio::test(flavor = "multi_thread")]
+async fn stale_ids_takes_pages_whose_indexes_are_missing_or_behind() {
+    let p = Pages::new().await;
+    let missing = p.page("a").await;
+    let behind = p.page("b").await;
+    let equal = p.page("c").await;
+    let ahead = p.page("d").await;
+    let archived = p.page("e").await;
+    for doc in [missing, behind, equal, ahead, archived] {
+        assert!(p.cache.put_rendered(doc, 4, "x", 2).await.unwrap());
+    }
+    p.indexed(behind, 3).await;
+    p.indexed(equal, 4).await;
+    p.indexed(ahead, 5).await;
+    p.docs.archive(p.ws, archived, p.user).await.unwrap();
+
+    let mut expected = vec![missing, behind];
+    expected.sort();
+    assert_eq!(p.cache.stale_ids(2, None, 10).await.unwrap(), expected);
 }
 
 /// The sweep may start a page's render as often as a renderer has attempts
