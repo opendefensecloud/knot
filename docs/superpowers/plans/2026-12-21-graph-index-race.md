@@ -6,7 +6,7 @@
 
 **Architecture:** A new per-page guard table, `doc_index_seqs`, records, in one nullable column per index (`links_seq`, `tasks_seq`), the seq of the newest refresh that wrote that index of the page. Every link or task write first locks the page row (`FOR KEY SHARE`), then upserts its own column of the guard only when its seq is not older, and writes nothing (`Skipped`) when it is older. That row lock also serializes overlapping writers. The refresh sweep also picks pages whose guard row is missing or whose `links_seq` or `tasks_seq` is unset or behind their cache row. The HTTP export and import refreshes run in a detached task (at most 8 at a time, 120 s each, work cut off is healed by the sweep), so a dropped request can't cut them off; a page gone mid-refresh counts as success.
 
-> **Refinements made during implementation** (rulings A-R1, A-R3, A-R6): the task texts below may still describe the single `indexed_at_seq`; the branch has `links_seq` and `tasks_seq` instead, as the architecture line above says. The spec's section 1 was updated to match.
+> **Updated to what landed.** The task bodies below were written for a single `indexed_at_seq` and have since been updated to the per-index columns `links_seq` and `tasks_seq`, `IndexKind`, and the migration file as it landed (rulings A-R1, A-R3, A-R6). Two changes from the final review are marked where they apply: copied tasks claim the page's latest stored seq instead of 0, and a request that finds every detached-refresh permit taken refreshes in its own future instead of waiting. The spec's section 1 says what was approved and what changed.
 
 **Tech Stack:** Rust (axum, tokio, sqlx 0.9, async-trait, metrics), Postgres 18.
 
@@ -42,7 +42,7 @@
 **Files:**
 - Create: `migrations/20261221120000_doc_index_seqs.sql`, `crates/knot-storage/src/index_seq.rs`
 - Modify:
-  - `crates/knot-storage/src/lib.rs`: add `pub mod index_seq;` after `grant_store` (`:12`), and `pub use index_seq::{IndexSeq, IndexWrite};` after the `grant_store` re-export.
+  - `crates/knot-storage/src/lib.rs`: add `pub mod index_seq;` after `grant_store` (`:12`), and `pub use index_seq::{IndexKind, IndexSeq, IndexWrite};` after the `grant_store` re-export.
   - `crates/knot-storage/src/links.rs`: trait doc, `replace_for_doc`, module doc.
   - `crates/knot-server/src/routes/api/markdown.rs`: `render_and_index` `:286-339`, `index_links` `:344-368`, and a counter unit test in `mod tests` `:629`.
   - `crates/knot-obs/src/metrics.rs`: describe the counter under `// Markdown`, `:148`.
@@ -63,20 +63,33 @@
       pub const fn from_update_seq(update_seq: i64) -> Self;
       pub const fn get(self) -> i64;
   }
+  /// One of a page's derived indexes, each guarded by its own column of the page's guard row.
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+  pub enum IndexKind {
+      /// `doc_links`, guarded by `links_seq`.
+      Links,
+      /// `doc_tasks`, guarded by `tasks_seq`.
+      Tasks,
+  }
+  impl IndexKind {
+      /// The `doc_index_seqs` column that guards this index (tests read it).
+      pub const fn column(self) -> &'static str;
+  }
   #[derive(Debug, Clone, Copy, PartialEq, Eq)]
   pub enum IndexWrite {
-      /// The rows were replaced and the guard now holds this seq.
+      /// The rows were replaced and the index's guard column now holds this seq.
       Written,
-      /// A refresh of a later seq already wrote the page's indexes; nothing was written.
+      /// A refresh of a later seq already wrote this index of the page; nothing was written.
       Skipped,
       /// The page no longer exists; nothing was written.
       PageGone,
   }
-  /// The first two statements of every index write, in `conn`'s transaction:
-  /// `DOC_KEY_SHARE_SQL` (`updates_store.rs:289`), then the guard upsert.
+  /// The first two statements of every write of the `index` of a page, in
+  /// `conn`'s transaction: `DOC_KEY_SHARE_SQL` (`updates_store.rs:289`), then
+  /// the upsert of that index's guard column, which moves only that column.
   /// `Written` means the caller now holds the guard row and must write its rows.
   /// `Skipped` and `PageGone` mean it must write nothing.
-  pub(crate) async fn claim_index_write(conn: &mut sqlx::PgConnection, doc_id: Uuid, seq: IndexSeq) -> Result<IndexWrite, sqlx::Error>;
+  pub(crate) async fn claim_index_write(conn: &mut sqlx::PgConnection, doc_id: Uuid, index: IndexKind, seq: IndexSeq) -> Result<IndexWrite, sqlx::Error>;
   ```
 - Produces (`LinkStore`): `async fn replace_for_doc(&self, workspace_id: Uuid, source_doc_id: Uuid, targets: &[Uuid], seq: IndexSeq) -> Result<IndexWrite, LinkStoreError>;`
 - Produces (knot-server, private): `async fn index_links(state: &AppState, doc_id: Uuid, markdown: &str, seq: IndexSeq) -> bool` (the final signature; see Global Constraints), and `fn record_index_write(doc_id: Uuid, index: &'static str, seq: IndexSeq, outcome: IndexWrite)`.
@@ -85,18 +98,21 @@
   - On `PageGone`, it logs at debug only.
   - On `Written`, it does nothing.
 
-- [ ] **Step 1: Write the migration.** Copy this exactly; the lock test pins it.
+- [ ] **Step 1: Write the migration.** This is the file as it landed; the lock test pins it.
   ```sql
   -- doc_index_seqs
   --
-  -- One row per page: the seq (doc_updates.seq) of the newest refresh that
-  -- wrote the page's derived indexes, doc_links and doc_tasks. Every index
-  -- write takes the page row FOR KEY SHARE, then upserts this row unless it
-  -- already holds a later seq, and writes nothing if it does. So a refresh that
-  -- finishes after a newer one can't bring back links or tasks the newer one
-  -- removed, and two overlapping writes run one after the other. The refresh
-  -- sweep re-indexes a page that has no row here, or whose row is older than
-  -- its cached render.
+  -- One row per page: for each of the page's derived indexes, the seq
+  -- (doc_updates.seq) of the newest refresh that wrote it. links_seq guards
+  -- doc_links and tasks_seq guards doc_tasks; NULL means that index was never
+  -- written under the guard. Every index write takes the page row FOR KEY
+  -- SHARE, then upserts its own column of this row unless it already holds a
+  -- later seq, and writes nothing if it does. So a refresh that finishes after
+  -- a newer one can't bring back links or tasks the newer one removed, and two
+  -- overlapping index writes of one page, of either index, run one after the
+  -- other. The refresh sweep re-indexes a page that has no row here, or whose
+  -- links_seq or tasks_seq is NULL or older than its cached render, as after a
+  -- refresh that died between its link write and its task write.
   --
   -- Derived data: emptying the table only removes that protection, until the
   -- sweep has indexed every page again.
@@ -111,7 +127,7 @@
                           'SHARE ROW EXCLUSIVE');
 
   CREATE TABLE doc_index_seqs (
-      doc_id         uuid   PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+      doc_id    uuid   PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
       links_seq bigint,
       tasks_seq bigint
   );
@@ -121,10 +137,10 @@
   - In `migrations_apply.rs`, add `doc_index_seqs_migration_takes_its_lock_through_the_helper`. Copy `doc_links_migration_takes_its_lock_through_the_helper` (`:4697-4716`) and change three things: the file, the helper string (`'doc_index_seqs'`, `ARRAY['documents']::regclass[]`, same 24-space continuation indent), and `CREATE TABLE doc_index_seqs`.
   - In `crates/knot-storage/tests/links.rs`:
     - Add `fn seq(update_seq: i64) -> IndexSeq { IndexSeq::from_update_seq(update_seq) }`.
-    - Add `Fixture::index_seq(&self, doc: Uuid) -> Option<i64>`, which reads the index's seq column (`links_seq` or `tasks_seq`).
+    - Add `Fixture::index_seq(&self, doc: Uuid, index: IndexKind) -> Option<i64>`, which reads that index's seq column (`index.column()`: `links_seq` or `tasks_seq`).
     - The existing 9 call sites pass `seq(0)`.
     - New tests:
-      - `an_older_link_write_after_a_newer_one_is_skipped`: A→[B] at `seq(6)` gives `Written`. A→[C] at `seq(5)` gives `Skipped`. Links are `[(A,B)]` and `index_seq(A)` is `Some(6)`.
+      - `an_older_link_write_after_a_newer_one_is_skipped`: A→[B] at `seq(6)` gives `Written`. A→[C] at `seq(5)` gives `Skipped`. Links are `[(A,B)]` and `index_seq(A, IndexKind::Links)` is `Some(6)`.
       - `an_equal_seq_link_write_applies`: A→[B] at 6, then A→[C] at 6. Both give `Written`; links are `[(A,C)]`.
       - `overlapping_link_writes_leave_exactly_the_newer_set`:
         1. Write A→[] at `seq(1)`, so the guard row exists.
@@ -133,7 +149,7 @@
         4. Spawn the older write, A→[B] at 5, then `wait_for_lock_waits(&pool, 2)`.
         5. Roll back `holder`, then join both writes (each under a 10 s timeout).
 
-        Expected: the newer write gives `Written` and the older gives `Written` or `Skipped` (the waiters' order is not deterministic). Links are exactly `[(A,C)]` and `index_seq(A) == Some(6)`.
+        Expected: the newer write gives `Written` and the older gives `Written` or `Skipped` (the waiters' order is not deterministic). Links are exactly `[(A,C)]` and `index_seq(A, IndexKind::Links) == Some(6)`.
       - `a_purge_waits_for_an_index_write_instead_of_deadlocking`:
         1. Write A→[B] at 1.
         2. `holder` locks A's guard row as above.
@@ -147,7 +163,7 @@
 - [ ] **Step 3: Run** `cargo test -p knot-storage --test links --test migrations_apply` and `cargo test -p knot-server --lib routes::api::markdown`. Expected: compile errors (`IndexSeq` unresolved, `replace_for_doc` takes 3 arguments, `record_index_write` not found).
 - [ ] **Step 4: Implement.**
   - Write `index_seq.rs`. The guard SQL is `INSERT INTO doc_index_seqs AS s (doc_id, <col>) VALUES ($1, $2) ON CONFLICT (doc_id) DO UPDATE SET <col> = EXCLUDED.<col> WHERE coalesce(s.<col>, -1) <= EXCLUDED.<col>` (`<col>` is `links_seq` or `tasks_seq`). If it affects 0 rows, the result is `Skipped`. If the page-row query finds no row, the result is `PageGone`.
-  - In `PgLinkStore::replace_for_doc`, run `claim_index_write(&mut tx, source_doc_id, seq)` first. Return early unless it gave `Written`, then run the existing DELETE and INSERT.
+  - In `PgLinkStore::replace_for_doc`, run `claim_index_write(&mut tx, source_doc_id, IndexKind::Links, seq)` first. Return early unless it gave `Written`, then run the existing DELETE and INSERT.
   - Update the trait doc: what each outcome means, and that the page row is locked first.
   - In `render_and_index`, build `let index_seq = knot_storage::IndexSeq::from_update_seq(seq);` and pass it to `index_links`.
   - In `index_links`, on `Ok(outcome)`, call `record_index_write(doc_id, "links", seq, outcome)` and return `true`. Leave the `let targets = …` line as the only place that computes targets, because section 3 extends it.
@@ -204,12 +220,12 @@
     Expected: `f.inbox(f.bob)` still has exactly 1 entry, and `list_for_doc(f.doc)` is empty.
 - [ ] **Step 2: Run** `cargo test -p knot-storage --test tasks --test notifications`. Expected: compile errors (wrong argument count).
 - [ ] **Step 3: Implement.**
-  - In `write_for_doc`, run `claim_index_write(&mut tx, doc_id, seq)` right after `crate::begin`. Return the outcome unless it is `Written`. Nothing else runs on a skip: no previous-rows read, no notifications.
+  - In `write_for_doc`, run `claim_index_write(&mut tx, doc_id, IndexKind::Tasks, seq)` right after `crate::begin`. Return the outcome unless it is `Written`. Nothing else runs on a skip: no previous-rows read, no notifications.
   - Thread `seq` through both trait methods.
   - In markdown.rs:
     - `render_and_index` passes `index_seq` to `index_tasks`.
     - `index_tasks` calls `record_index_write(doc_id, "tasks", seq, outcome)` on `Ok`.
-    - `index_copied_tasks` passes `IndexSeq::NEW_PAGE`, with a comment: the page was just created, so a seq 0 write can only follow the empty page's own refresh.
+    - `index_copied_tasks` passes `IndexSeq::NEW_PAGE`, with a comment: the page was just created, so a seq 0 write can only follow the empty page's own refresh. *(Changed in the final review: it claims the page's latest stored `doc_updates.seq`, 0 for a page with none, because a teammate can open an imported page while it is still empty and the worker then refreshes it at a later seq. Pinned by `refresh_sweep.rs` `copied_tasks_land_after_the_empty_page_was_refreshed`.)*
   - Update every listed call site.
 - [ ] **Step 4: Run** `cargo test -p knot-storage --test tasks --test notifications --test links` and `cargo test -p knot-server --test notifications_sweep --test refresh_sweep --test duplicate_integration --test tasks_live_reindex --test markdown_import_integration --test templates_integration --test workspace_import_integration` (the last two cover `index_copied_tasks` at `NEW_PAGE`, e.g. `instantiating_a_template_notifies_nobody`). Expected: PASS.
 - [ ] **Step 5: Commit**: `fix(storage): guard task index writes with the refresh seq`.
@@ -224,8 +240,8 @@
 - Test:
   - `crates/knot-storage/tests/markdown_cache.rs`
   - `crates/knot-server/tests/refresh_sweep.rs`:
-    - Add `Harness::seed_index_seq(&self, doc: Uuid, seq: i64)`, an upsert into `doc_index_seqs`.
-    - Add `Harness::index_seq(&self, doc: Uuid) -> Option<i64>`.
+    - Add `Harness::seed_index_seq(&self, doc: Uuid, seq: i64)`, an upsert into `doc_index_seqs` that sets both `links_seq` and `tasks_seq`.
+    - Add `Harness::index_seq(&self, doc: Uuid, index: IndexKind) -> Option<i64>`, and `Harness::wait_until_indexed(&self, doc: Uuid, seq: i64)`, which polls until both columns hold `seq`.
     - Call `seed_index_seq(doc, latest_seq)` for `fresh` (`:669-670`) and for `target` (`:1160`), both seeded current and expected to be left alone.
 
 **Interfaces:**
@@ -234,10 +250,10 @@
   - it has no cache row;
   - its `renderer_version < current`;
   - it has no `doc_index_seqs` row;
-  - its its `links_seq` or `tasks_seq` is NULL or `< rendered_at_seq`.
+  - its `links_seq` or `tasks_seq` is NULL or `< rendered_at_seq`.
 
   Its query adds `LEFT JOIN doc_index_seqs i ON i.doc_id = d.id` and the predicate `(c.doc_id IS NULL OR c.renderer_version < $1 OR i.doc_id IS NULL OR coalesce(i.links_seq, -1) < c.rendered_at_seq OR coalesce(i.tasks_seq, -1) < c.rendered_at_seq)`. Keep `.persistent(false)` and the cursor, and update the comment: the query now probes both tables by primary key.
-- Produces (tests): `Pages::indexed(&self, doc: Uuid, seq: i64)` in `markdown_cache.rs`, and the two `Harness` helpers above. Task 4 uses `index_seq`.
+- Produces (tests): `Pages::indexed(&self, doc: Uuid, seq: i64)` in `markdown_cache.rs`, which sets both guard columns (and `Pages::index_written(doc, index, seq)`, which sets one), and the `Harness` helpers above. Task 4 uses `index_seq`.
 
 - [ ] **Step 1: Write the failing tests and fix the old ones.**
   - `markdown_cache.rs`:
@@ -250,10 +266,10 @@
     3. `h.start_sweep()`, then poll until `h.links()` is `[(source, target)]`.
 
     Then assert:
-    - `h.index_seq(source) == Some(h.latest_seq(source).await)`;
+    - `h.index_seq(source, IndexKind::Links)` and `h.index_seq(source, IndexKind::Tasks)` are both `Some(h.latest_seq(source).await)`;
     - `stale_ids(RENDERER_VERSION, None, 10)` is empty, so no page is swept on every pass.
   - `markdown_compat.rs`:
-    - In `real_data_compat_runs_on_a_seeded_db`, insert `doc_index_seqs (healthy_id, 1)` next to its cache row. The assertion `stale_pages == 1` stays.
+    - In `real_data_compat_runs_on_a_seeded_db`, insert `doc_index_seqs (doc_id, links_seq, tasks_seq) = (healthy_id, 1, 1)` next to its cache row. The assertion `stale_pages == 1` stays.
     - New test `real_data_compat_counts_every_page_stale_before_the_guard_table`:
       1. `knot_test_support::migrate::bare_db(2)`, then `migrate_up_to(&pool, 20261220120000)`.
       2. `Seed::new`, one page with `HEALTHY`, and a cache row at `RENDERER_VERSION`.
@@ -291,7 +307,8 @@
 - Consumes: `IndexWrite` (Task 1), `Harness::index_seq` (Task 3), `PanickyCache` (`refresh_sweep.rs:549`).
 - Produces:
   ```rust
-  /// `RefreshError` variant: the runtime cancelled the detached refresh (shutdown).
+  /// `RefreshError` variant: the detached refresh did not finish: it ran past
+  /// `DETACHED_REFRESH_TIMEOUT`, or the runtime cancelled it (shutdown).
   #[error("refresh task cancelled for {0}")]
   Cancelled(Uuid),
   /// [`refresh_markdown_and_index`] in a task of its own, awaited: dropping the
@@ -300,6 +317,7 @@
   pub async fn refresh_markdown_and_index_detached(state: &AppState, doc_id: Uuid, actor_id: Option<Uuid>) -> Result<String, RefreshError>;
   ```
   - The function clones `state` into `tokio::spawn`.
+  - It runs at most `MAX_DETACHED_REFRESHES` (8) at once (`AppState::detached_refresh_permits`), each for at most `DETACHED_REFRESH_TIMEOUT` (120 s, `AppState::detached_refresh_timeout`), after which it returns `Cancelled` (ruling A-R6). The permit is taken in the caller's future before spawning. *(Changed in the final review: it is taken without waiting; a caller that finds every permit taken runs `refresh_markdown_and_index` in its own future, so one stuck page can't hold up every request on the pod. Pinned by `a_refresh_finding_every_permit_taken_runs_in_its_callers_future` and `a_refresh_without_a_permit_ends_with_its_caller`.)*
   - On a `JoinError` that `is_panic()`, it calls `std::panic::resume_unwind(join_error.into_panic())`. Any other `JoinError` becomes `Cancelled(doc_id)`.
   - The reindex worker keeps calling `refresh_markdown_and_index` through `refresh_caught`, which already spawns.
 - `GatedLinks` wraps `PgLinkStore` with `armed: AtomicBool`, `entered: Notify` and `open: Semaphore`.
@@ -319,14 +337,14 @@
     Then assert:
     - `h.links()` is still `[]`;
     - `h.cache_row(source)` is `(RENDERER_VERSION, "plain\n", _)`: not `STALE`, because a skip doesn't mark the page stale;
-    - `h.index_seq(source) == Some(newer_seq)`.
+    - `h.index_seq(source, IndexKind::Links)` and `h.index_seq(source, IndexKind::Tasks)` are both `Some(newer_seq)`.
   - `a_detached_refresh_finishes_after_its_caller_is_dropped`:
     1. `target`/`source` as above, and `gate = h.gated_links()`.
     2. `let request = tokio::spawn(async move { refresh_markdown_and_index_detached(&state, source, None).await })`, then `gate.entered()`.
     3. `request.abort()`, and assert that `request.await.unwrap_err().is_cancelled()`.
     4. `gate.open()`, then poll until `h.links() == [(source, target)]` (within `DEADLINE`).
 
-    Then assert that `h.index_seq(source) == Some(h.latest_seq(source).await)` and that the cache row is at `RENDERER_VERSION`.
+    Then `h.wait_until_indexed(source, h.latest_seq(source).await)` (both columns), and assert that the cache row is at `RENDERER_VERSION`.
   - `a_panic_in_a_detached_refresh_reaches_its_caller`: `doc = h.page("a", "- [ ] boom\n")`, `let cache = h.panicky_cache(doc)`, `let state = h.state.clone()`, then `tokio::spawn(async move { refresh_markdown_and_index_detached(&state, doc, None).await })` (the function borrows `state`, so it can't be spawned directly). Awaited, the handle gives a `JoinError` with `is_panic()`, and `cache.panicked() == 1`.
 - [ ] **Step 2: Run** `cargo test -p knot-server --test refresh_sweep`. Expected: compile error (`refresh_markdown_and_index_detached` not found). The first test pins Tasks 1–2 and passes once the file compiles. The other two fail until Step 3.
 - [ ] **Step 3: Implement** `RefreshError::Cancelled` and `refresh_markdown_and_index_detached`. Then switch `export_inline`, `import_inline` and the workspace import (`export_import.rs:881`) to it. Update the doc comment on `refresh_markdown_and_index` so it points HTTP callers at the detached form.
@@ -348,8 +366,8 @@
 
 - [ ] **Step 1: CHANGELOG.**
   - **Upgrading.** "One database migration runs" becomes two. Add `20261221120000_doc_index_seqs`: it creates the empty `doc_index_seqs` table, and its FK takes `SHARE ROW EXCLUSIVE` on `documents` only, through `knot_lock_tables`, like `doc_links`. The background re-indexing already described also fills this table. It is the same single pass, not a second one.
-  - **Rollback SQL.** Add `DROP TABLE doc_index_seqs;` before `DROP TABLE doc_links;`, and replace the migration delete with `DELETE FROM _sqlx_migrations WHERE version IN (20261220120000, 20261221120000);`.
-  - **`### Fixed`.** Removed links no longer come back in the graph, and removed or reassigned tasks no longer come back on `/tasks` or notify their assignee again, when two refreshes of a page overlap. This happened with several replicas, or when an agent read a page while someone edited it. A page whose Markdown export request was cancelled midway still gets its links and tasks indexed. After the upgrade, every page is re-indexed once in the background, which also repairs rows this left behind.
+  - **Rollback SQL.** Add `DROP TABLE doc_index_seqs;` before `DROP TABLE doc_links;`, and replace the migration delete with `DELETE FROM _sqlx_migrations WHERE version IN (20261220120000, 20261221120000);`. *(Revised in the final review: the SQL uses `DROP TABLE IF EXISTS` and comes after a `_sqlx_migrations` check, so it also works when the upgrade halted between the two migrations; the `set_config` and `UPDATE` lines are gone, because upgrading again re-creates `doc_index_seqs` empty and so re-indexes every page anyway. The Upgrading section also names the detached-refresh cap and the new skip counter.)*
+  - **`### Fixed`.** *(Revised in the final review: the graph is new in this release, so the entry covers tasks only.)* Removed links no longer come back in the graph, and removed or reassigned tasks no longer come back on `/tasks` or notify their assignee again, when two refreshes of a page overlap. This happened with several replicas, or when an agent read a page while someone edited it. A page whose Markdown export request was cancelled midway still gets its links and tasks indexed. After the upgrade, every page is re-indexed once in the background, which also repairs rows this left behind.
 - [ ] **Step 2: Write the outcome doc** following `research/2026-12-20-page-graph-outcome.md`, with these sections:
   - What landed
   - Tests
