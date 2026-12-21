@@ -120,6 +120,13 @@ pub struct AppState {
     pub duplicate_permits: Arc<tokio::sync::Semaphore>,
     /// How long a duplicate waits for a permit before it is refused as busy.
     pub duplicate_busy_wait: std::time::Duration,
+    /// Markdown refreshes that HTTP handlers run detached at once in this
+    /// process (`routes::api::markdown::refresh_markdown_and_index_detached`).
+    /// A request takes its permit before the refresh is spawned.
+    pub detached_refresh_permits: Arc<tokio::sync::Semaphore>,
+    /// How long a detached refresh may run before it is given up; the sweep
+    /// re-does what it left undone.
+    pub detached_refresh_timeout: std::time::Duration,
     /// The process's one set of page-history replay permits, shared by the
     /// history builder and [`AppState::history_views`]. `main` sizes it
     /// from `history_workers`; the constructors give one compute permit.
@@ -214,6 +221,10 @@ impl AppState {
                 duplicate::MAX_CONCURRENT_DUPLICATES,
             )),
             duplicate_busy_wait: duplicate::BUSY_WAIT,
+            detached_refresh_permits: Arc::new(tokio::sync::Semaphore::new(
+                routes::api::markdown::MAX_DETACHED_REFRESHES,
+            )),
+            detached_refresh_timeout: routes::api::markdown::DETACHED_REFRESH_TIMEOUT,
             history_permits: knot_history::history_permits(1),
             history_views: None,
             rate_limits: Arc::new(rate_limit::RateLimits::disabled()),
@@ -314,6 +325,10 @@ impl AppState {
                 duplicate::MAX_CONCURRENT_DUPLICATES,
             )),
             duplicate_busy_wait: duplicate::BUSY_WAIT,
+            detached_refresh_permits: Arc::new(tokio::sync::Semaphore::new(
+                routes::api::markdown::MAX_DETACHED_REFRESHES,
+            )),
+            detached_refresh_timeout: routes::api::markdown::DETACHED_REFRESH_TIMEOUT,
             history_permits,
             history_views: Some(history_views),
             rate_limits: Arc::new(rate_limit::RateLimits::disabled()),

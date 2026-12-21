@@ -7,25 +7,32 @@
 //! A refresh that doesn't write a page's task rows leaves the page stale, so
 //! the sweep refreshes it in full later.
 
+use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
 use chrono::{DateTime, Utc};
+use knot_auth::Hasher;
 use knot_crdt::{Rooms, SnapshotPolicy, YrsEngine};
 use knot_markdown::RENDERER_VERSION;
-use knot_server::AppState;
 use knot_server::routes::api::markdown::{
-    export_markdown_only, refresh_markdown_and_index, refresh_markdown_and_index_detached,
+    MAX_DETACHED_REFRESHES, RefreshError, export_markdown_only, refresh_markdown_and_index,
+    refresh_markdown_and_index_detached,
 };
+use knot_server::{AppState, router_with_state};
 use knot_storage::{
     AssignedTask, DocTask, DocTaskInput, IndexKind, IndexSeq, IndexWrite, LinkStore,
     LinkStoreError, MarkdownCacheEntry, MarkdownCacheError, MarkdownCacheStore, PgLinkStore,
     PgMarkdownCache, PgSnapshotStore, PgTaskStore, PgUpdatesStore, SnapshotStore, TaskStore,
     TaskStoreError, TaskWrite, UpdateSource, UpdatesStore, WorkspaceRole,
 };
+use serde_json::json;
 use sqlx::PgPool;
 use tokio::sync::{Notify, Semaphore, mpsc};
+use tower::ServiceExt;
 use uuid::Uuid;
 
 /// How long a test waits for the sweep. Its first pass starts at once and
@@ -43,6 +50,16 @@ const STALE: i32 = knot_storage::STALE_RENDERER_VERSION;
 
 /// The guard seq of a task write that no refresh of its page precedes.
 const SEQ_ZERO: IndexSeq = IndexSeq::from_update_seq(0);
+
+/// The harness user's login, for the tests that go through the router.
+const EMAIL: &str = "alice@example.com";
+const PASSWORD: &str = "hunter22hunter22";
+
+/// A logged-in session: its cookie header and CSRF token.
+struct Session {
+    cookie: String,
+    csrf: String,
+}
 
 /// The server state and rooms of `tasks_live_reindex.rs`, with pages that are
 /// only in storage: no room has loaded them.
@@ -62,6 +79,9 @@ impl Harness {
         let db = knot_test_support::fresh_db().await;
         let pool = db.pool.clone();
         let mut state = AppState::with_pool(pool.clone());
+        state.hasher = Arc::new(Hasher::fast_for_tests());
+        state.session_key = b"test-key-32-bytes-aaaaaaaaaaaaaa".to_vec();
+        let password_hash = state.hasher.hash(PASSWORD).unwrap();
         let ws = state
             .workspaces
             .as_ref()
@@ -73,7 +93,7 @@ impl Harness {
             .users
             .as_ref()
             .unwrap()
-            .create_local("alice@example.com", "Alice", "$h$")
+            .create_local(EMAIL, "Alice", &password_hash)
             .await
             .unwrap();
         state
@@ -373,6 +393,51 @@ impl Harness {
             .list_for_workspace(self.ws, &[])
             .await
             .unwrap()
+    }
+
+    /// Waits until the workspace's links are `expected`.
+    async fn wait_until_links(&self, expected: &[(Uuid, Uuid)]) {
+        let deadline = tokio::time::Instant::now() + DEADLINE;
+        loop {
+            let links = self.links().await;
+            if links == expected {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the links are {links:?}, not {expected:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// The router on the harness's state, with the harness user logged in.
+    /// Call after replacing a store: the router copies the state.
+    async fn app(&self) -> (axum::Router, Session) {
+        let app = router_with_state(self.state.clone());
+        let login = Request::builder()
+            .method("POST")
+            .uri("/auth/login")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"email": EMAIL, "password": PASSWORD}).to_string(),
+            ))
+            .unwrap();
+        let response = app.clone().oneshot(login).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT, "login");
+        let cookies: Vec<String> = response
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .map(|v| v.to_str().unwrap().split(';').next().unwrap().to_string())
+            .collect();
+        let sid = cookies.iter().find(|c| c.starts_with("sid=")).unwrap();
+        let csrf = cookies.iter().find(|c| c.starts_with("csrf=")).unwrap();
+        let session = Session {
+            cookie: format!("{sid}; {csrf}"),
+            csrf: csrf.trim_start_matches("csrf=").to_string(),
+        };
+        (app, session)
     }
 
     /// Replaces the markdown cache with one whose write of `doc`'s render
@@ -1579,15 +1644,7 @@ async fn a_detached_refresh_finishes_after_its_caller_is_dropped() {
     assert!(request.await.unwrap_err().is_cancelled());
 
     gate.open();
-    let deadline = tokio::time::Instant::now() + DEADLINE;
-    while h.links().await != [(source, target)] {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the detached refresh did not write the links: {:?}",
-            h.links().await
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    h.wait_until_links(&[(source, target)]).await;
 
     // The tasks are written after the links: the whole refresh finished.
     let latest_seq = h.latest_seq(source).await;
@@ -1610,4 +1667,200 @@ async fn a_panic_in_a_detached_refresh_reaches_its_caller() {
     let join_error = caller.await.expect_err("the refresh panicked");
     assert!(join_error.is_panic(), "not a panic: {join_error}");
     assert_eq!(cache.panicked(), 1);
+}
+
+/// A refresh whose caller is dropped while it waits for one of the
+/// `MAX_DETACHED_REFRESHES` permits never starts: the permit is taken in the
+/// caller's future, before anything is spawned, so a request that times out
+/// in the queue leaves no work behind.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_detached_refresh_dropped_while_it_waits_for_a_permit_never_runs() {
+    let mut h = Harness::new().await;
+    let doc = h.page("a", "- [ ] queued\n").await;
+    h.state.detached_refresh_permits = Arc::new(Semaphore::new(0));
+
+    let waited = tokio::time::timeout(
+        Duration::from_millis(200),
+        refresh_markdown_and_index_detached(&h.state, doc, None),
+    )
+    .await;
+    assert!(
+        waited.is_err(),
+        "the refresh ran without a permit: {waited:?}"
+    );
+
+    // Long enough for a refresh that got the permit to write its render.
+    h.state.detached_refresh_permits.add_permits(1);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(h.cache_row(doc).await.is_none(), "the refresh ran");
+    assert_eq!(h.index_seq(doc, IndexKind::Links).await, None);
+    assert_eq!(h.index_seq(doc, IndexKind::Tasks).await, None);
+    assert!(h.tasks(doc).await.is_empty());
+    assert_eq!(h.state.detached_refresh_permits.available_permits(), 1);
+}
+
+/// A detached refresh that outlives its timeout (a room that stops
+/// answering, a pool that hands out no connection) is given up as
+/// `Cancelled` and gives its permit back. The page it cut off between its
+/// cache write and its link write is left for the sweep.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_detached_refresh_past_its_timeout_is_cancelled() {
+    let mut h = Harness::new().await;
+    let target = h.empty_page("a").await;
+    let source = h.page("b", &format!("[t](knot://doc/{target})\n")).await;
+    let _never_opened = h.gated_links();
+    h.state.detached_refresh_timeout = Duration::from_millis(300);
+
+    let refreshed = tokio::time::timeout(
+        DEADLINE,
+        refresh_markdown_and_index_detached(&h.state, source, None),
+    )
+    .await
+    .expect("the timeout ended the held refresh");
+    assert!(
+        matches!(refreshed, Err(RefreshError::Cancelled(doc)) if doc == source),
+        "{refreshed:?}"
+    );
+
+    assert_eq!(
+        h.state.detached_refresh_permits.available_permits(),
+        MAX_DETACHED_REFRESHES
+    );
+    assert_eq!(h.links().await, []);
+    assert_eq!(h.cache_row(source).await.unwrap().0, RENDERER_VERSION);
+    // Its render is current, its links are not: the sweep picks it up.
+    assert!(h.stale_ids().await.contains(&source));
+}
+
+/// `GET /api/docs/{id}/markdown` (MCP `read_page`) dropped mid-refresh,
+/// between the cache write and the link write: the links still land.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_markdown_export_dropped_mid_refresh_still_writes_the_links() {
+    let mut h = Harness::new().await;
+    let target = h.empty_page("a").await;
+    let source = h.page("b", &format!("[t](knot://doc/{target})\n")).await;
+    let gate = h.gated_links();
+    let (app, session) = h.app().await;
+
+    let export = request(
+        &session,
+        "GET",
+        &format!("/api/docs/{source}/markdown"),
+        "",
+        "",
+    );
+    let in_flight = tokio::spawn(app.oneshot(export));
+    gate.entered().await;
+    in_flight.abort();
+    assert!(in_flight.await.unwrap_err().is_cancelled());
+
+    gate.open();
+    h.wait_until_links(&[(source, target)]).await;
+}
+
+/// `POST /api/docs/{id}/markdown` dropped mid-refresh: the links of the
+/// imported content still land.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_markdown_import_dropped_mid_refresh_still_writes_the_links() {
+    let mut h = Harness::new().await;
+    let target = h.empty_page("a").await;
+    let source = h.empty_page("b").await;
+    let gate = h.gated_links();
+    let (app, session) = h.app().await;
+
+    let import = request(
+        &session,
+        "POST",
+        &format!("/api/docs/{source}/markdown?mode=replace"),
+        "text/markdown",
+        format!("[t](knot://doc/{target})\n"),
+    );
+    let in_flight = tokio::spawn(app.oneshot(import));
+    gate.entered().await;
+    in_flight.abort();
+    assert!(in_flight.await.unwrap_err().is_cancelled());
+
+    gate.open();
+    h.wait_until_links(&[(source, target)]).await;
+}
+
+/// `POST /api/workspace/import` dropped mid-refresh of an imported page: the
+/// links of that page still land.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_import_dropped_mid_refresh_still_writes_the_links() {
+    let mut h = Harness::new().await;
+    let target = h.empty_page("a").await;
+    let gate = h.gated_links();
+    let (app, session) = h.app().await;
+
+    let exported_id = Uuid::new_v4();
+    let manifest = json!({
+        "knot_export_version": "2",
+        "docs": [{
+            "id": exported_id.to_string(),
+            "parent_id": null,
+            "title": "Imported",
+            "sort_key": "m",
+            "path": "docs/Imported.md",
+        }],
+        "attachments": [],
+        "boards": [],
+    });
+    let body = format!("[t](knot://doc/{target})\n");
+    let archive = zip_of(&manifest, &[("docs/Imported.md", body.as_bytes())]);
+    let import = request(
+        &session,
+        "POST",
+        "/api/workspace/import",
+        "application/zip",
+        archive,
+    );
+    let in_flight = tokio::spawn(app.oneshot(import));
+    gate.entered().await;
+    in_flight.abort();
+    assert!(in_flight.await.unwrap_err().is_cancelled());
+
+    let imported: Uuid = sqlx::query_scalar(
+        "SELECT id FROM documents WHERE workspace_id = $1 AND title = 'Imported'",
+    )
+    .bind(h.ws)
+    .fetch_one(h.pool())
+    .await
+    .unwrap();
+    gate.open();
+    h.wait_until_links(&[(imported, target)]).await;
+}
+
+/// A request as `session`, with its CSRF token.
+fn request(
+    session: &Session,
+    method: &str,
+    uri: &str,
+    content_type: &str,
+    body: impl Into<Body>,
+) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("cookie", &session.cookie)
+        .header("x-csrf-token", &session.csrf);
+    if !content_type.is_empty() {
+        builder = builder.header("content-type", content_type);
+    }
+    builder.body(body.into()).unwrap()
+}
+
+/// A zip of `manifest` as `index.json` plus `entries` (as in
+/// `workspace_import_integration.rs`).
+fn zip_of(manifest: &serde_json::Value, entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    zip.start_file("index.json", options).unwrap();
+    zip.write_all(manifest.to_string().as_bytes()).unwrap();
+    for (name, bytes) in entries {
+        zip.start_file(*name, options).unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
 }

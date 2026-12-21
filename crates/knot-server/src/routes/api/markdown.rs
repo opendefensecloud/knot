@@ -25,13 +25,26 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
+use std::time::Duration;
+
 use knot_crdt::{Engine, YrsEngine};
 use knot_storage::{IndexSeq, IndexWrite};
+use tracing::Instrument;
 use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::{AuthContext, EffectiveDocRole};
 use crate::http_error::json_err;
+
+/// Detached refreshes ([`refresh_markdown_and_index_detached`]) one server
+/// process runs at once. `TimeoutLayer` no longer bounds them, so this does:
+/// under load, requests queue for a permit instead of piling up refreshes
+/// that each wait for a pool connection.
+pub const MAX_DETACHED_REFRESHES: usize = 8;
+/// How long a detached refresh may run before it is given up. A refresh
+/// that waits on a room that stopped answering, or on a pool that hands out
+/// no connection, would otherwise hold its permit forever.
+pub const DETACHED_REFRESH_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Errors `refresh_markdown_and_index` can return. Distinguishing the
 /// kinds lets callers decide whether to surface them: the export
@@ -50,7 +63,8 @@ pub enum RefreshError {
     Serialise(String),
     #[error("reading stored state: {0}")]
     Storage(String),
-    /// The runtime cancelled the detached refresh (shutdown).
+    /// The detached refresh did not finish: it ran past
+    /// [`DETACHED_REFRESH_TIMEOUT`], or the runtime cancelled it (shutdown).
     #[error("refresh task cancelled for {0}")]
     Cancelled(Uuid),
 }
@@ -223,16 +237,46 @@ pub async fn refresh_markdown_and_index(
 /// [`refresh_markdown_and_index`] in a task of its own, awaited: dropping the
 /// caller (client gone, `TimeoutLayer`) no longer cuts the refresh off between
 /// its cache write and its index writes. A panic in it resumes in the caller.
+///
+/// The caller first waits for one of the [`MAX_DETACHED_REFRESHES`] permits
+/// (`AppState::detached_refresh_permits`) in its own future, so a request
+/// dropped while it waits spawns nothing. The task holds the permit until it
+/// ends, and gives up with [`RefreshError::Cancelled`] after
+/// `AppState::detached_refresh_timeout`; the reindex sweep re-does the index
+/// writes such a refresh left undone.
 pub async fn refresh_markdown_and_index_detached(
     state: &AppState,
     doc_id: Uuid,
     actor_id: Option<Uuid>,
 ) -> Result<String, RefreshError> {
+    // The semaphore is never closed; a closed one would refuse every refresh.
+    let permit = state
+        .detached_refresh_permits
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| RefreshError::Cancelled(doc_id))?;
     let detached_state = state.clone();
-    let refresh =
-        tokio::spawn(
-            async move { refresh_markdown_and_index(&detached_state, doc_id, actor_id).await },
-        );
+    let timeout = state.detached_refresh_timeout;
+    let refresh = tokio::spawn(
+        async move {
+            let refreshed = tokio::time::timeout(
+                timeout,
+                refresh_markdown_and_index(&detached_state, doc_id, actor_id),
+            )
+            .await;
+            drop(permit);
+            refreshed.unwrap_or_else(|_| {
+                tracing::warn!(
+                    %doc_id,
+                    ?timeout,
+                    "detached markdown refresh timed out; the reindex sweep re-does it"
+                );
+                Err(RefreshError::Cancelled(doc_id))
+            })
+        }
+        .in_current_span(),
+    );
     match refresh.await {
         Ok(refreshed) => refreshed,
         Err(join_error) if join_error.is_panic() => {
