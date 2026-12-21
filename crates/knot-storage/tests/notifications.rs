@@ -2,11 +2,14 @@
 //! `knot_test_support::fresh_db` against the dev compose Postgres.
 
 use knot_storage::{
-    DocStore, DocTaskInput, NewNotification, Notification, NotificationKind, NotificationStore,
-    PgDocStore, PgNotificationStore, PgTaskStore, PgUserStore, PgWorkspaceStore, TaskStore,
-    TaskWrite, UserStore, WorkspaceRole, WorkspaceStore, sort_key_between,
+    DocStore, DocTaskInput, IndexSeq, IndexWrite, NewNotification, Notification, NotificationKind,
+    NotificationStore, PgDocStore, PgNotificationStore, PgTaskStore, PgUserStore, PgWorkspaceStore,
+    TaskStore, TaskWrite, UserStore, WorkspaceRole, WorkspaceStore, sort_key_between,
 };
 use uuid::Uuid;
+
+/// The guard seq of a task write in a test that doesn't race refreshes.
+const SEQ_ZERO: IndexSeq = IndexSeq::from_update_seq(0);
 
 /// Returns (store, workspace_id, doc_id, alice_id, bob_id).
 async fn setup() -> (PgNotificationStore, Uuid, Uuid, Uuid, Uuid) {
@@ -362,6 +365,7 @@ async fn assigning_a_task_notifies_once_through_a_reorder_and_an_edit() {
             doc.id,
             &[ship.clone(), review.clone()],
             TaskWrite::Edit(Some(alice.id)),
+            SEQ_ZERO,
         )
         .await
         .unwrap();
@@ -399,7 +403,13 @@ async fn assigning_a_task_notifies_once_through_a_reorder_and_an_edit() {
         },
     ];
     tasks
-        .upsert_for_doc(ws.id, doc.id, &swapped, TaskWrite::Edit(Some(alice.id)))
+        .upsert_for_doc(
+            ws.id,
+            doc.id,
+            &swapped,
+            TaskWrite::Edit(Some(alice.id)),
+            SEQ_ZERO,
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -429,7 +439,13 @@ async fn assigning_a_task_notifies_once_through_a_reorder_and_an_edit() {
         ..swapped[1].clone()
     }];
     tasks
-        .upsert_for_doc(ws.id, doc.id, &edited, TaskWrite::Edit(Some(alice.id)))
+        .upsert_for_doc(
+            ws.id,
+            doc.id,
+            &edited,
+            TaskWrite::Edit(Some(alice.id)),
+            SEQ_ZERO,
+        )
         .await
         .unwrap();
     let bobs = notifications
@@ -487,6 +503,7 @@ async fn assignment_with_no_known_actor_still_notifies() {
                 due_at: None,
             }],
             TaskWrite::Edit(None),
+            SEQ_ZERO,
         )
         .await
         .unwrap();
@@ -534,6 +551,7 @@ async fn assigning_a_task_to_yourself_notifies_nobody() {
                 due_at: None,
             }],
             TaskWrite::Edit(Some(alice.id)),
+            SEQ_ZERO,
         )
         .await
         .unwrap();
@@ -594,6 +612,7 @@ async fn assigning_an_already_checked_task_notifies_nobody() {
                 due_at: None,
             }],
             TaskWrite::Edit(Some(alice.id)),
+            SEQ_ZERO,
         )
         .await
         .unwrap();
@@ -625,7 +644,7 @@ impl TaskFixture {
     /// with no known actor.
     async fn write(&self, items: &[DocTaskInput]) {
         self.tasks
-            .upsert_for_doc(self.ws, self.doc, items, TaskWrite::Edit(None))
+            .upsert_for_doc(self.ws, self.doc, items, TaskWrite::Edit(None), SEQ_ZERO)
             .await
             .unwrap();
     }
@@ -768,7 +787,7 @@ async fn a_quiet_sync_notifies_nobody() {
     // assigned was assigned by an edit that already had its chance.
     let f = task_fixture().await;
     f.tasks
-        .sync_for_doc_quiet(f.ws, f.doc, &[task(0, "ship it", f.bob, false)])
+        .sync_for_doc_quiet(f.ws, f.doc, &[task(0, "ship it", f.bob, false)], SEQ_ZERO)
         .await
         .unwrap();
     assert!(f.inbox(f.bob).await.is_empty());
@@ -786,9 +805,60 @@ async fn the_actor_on_an_assignment_is_whoever_edited() {
             f.doc,
             &[task(0, "ship it", f.bob, false)],
             TaskWrite::Edit(Some(f.alice)),
+            SEQ_ZERO,
         )
         .await
         .unwrap();
     let rows = f.inbox(f.bob).await;
     assert_eq!(rows[0].actor_id, Some(f.alice));
+}
+
+/// A refresh that finishes after a newer one must not write its older
+/// task set back, nor notify about it: here the older set hands the task
+/// to Carol, whom the newer refresh never assigned.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_refresh_does_not_bring_back_a_removed_assignment() {
+    let f = task_fixture().await;
+    let assigned = f
+        .tasks
+        .upsert_for_doc(
+            f.ws,
+            f.doc,
+            &[task(0, "ship it", f.bob, false)],
+            TaskWrite::Edit(None),
+            IndexSeq::from_update_seq(4),
+        )
+        .await
+        .unwrap();
+    assert_eq!(assigned, IndexWrite::Written);
+    assert_eq!(f.inbox(f.bob).await.len(), 1);
+
+    let removed = f
+        .tasks
+        .upsert_for_doc(
+            f.ws,
+            f.doc,
+            &[],
+            TaskWrite::Edit(None),
+            IndexSeq::from_update_seq(6),
+        )
+        .await
+        .unwrap();
+    assert_eq!(removed, IndexWrite::Written);
+
+    let older = f
+        .tasks
+        .upsert_for_doc(
+            f.ws,
+            f.doc,
+            &[task(0, "ship it", f.carol, false)],
+            TaskWrite::Edit(None),
+            IndexSeq::from_update_seq(5),
+        )
+        .await
+        .unwrap();
+    assert_eq!(older, IndexWrite::Skipped);
+    assert!(f.tasks.list_for_doc(f.doc).await.unwrap().is_empty());
+    assert!(f.inbox(f.carol).await.is_empty());
+    assert_eq!(f.inbox(f.bob).await.len(), 1);
 }

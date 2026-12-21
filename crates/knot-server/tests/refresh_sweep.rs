@@ -39,6 +39,9 @@ const NESTED_CHECKLIST: &str = "- [ ] a\n  - [x] b\n    - [ ] c\n";
 /// The version a stale row carries.
 const STALE: i32 = knot_storage::STALE_RENDERER_VERSION;
 
+/// The guard seq of a task write that no refresh of its page precedes.
+const SEQ_ZERO: IndexSeq = IndexSeq::from_update_seq(0);
+
 /// The server state and rooms of `tasks_live_reindex.rs`, with pages that are
 /// only in storage: no room has loaded them.
 struct Harness {
@@ -186,7 +189,7 @@ impl Harness {
     }
 
     /// The page's task rows as the edit path writes them, last written
-    /// `LONG_AGO`.
+    /// `LONG_AGO`. At `SEQ_ZERO`: callers seed before any refresh of `doc`.
     async fn seed_tasks(&self, doc: Uuid, tasks: &[(i32, &str, bool)]) {
         let inputs: Vec<DocTaskInput> = tasks
             .iter()
@@ -198,7 +201,7 @@ impl Harness {
             })
             .collect();
         PgTaskStore::new(self.pool().clone())
-            .upsert_for_doc(self.ws, doc, &inputs, TaskWrite::Edit(None))
+            .upsert_for_doc(self.ws, doc, &inputs, TaskWrite::Edit(None), SEQ_ZERO)
             .await
             .unwrap();
         sqlx::query(
@@ -282,6 +285,19 @@ impl Harness {
             inner: PgMarkdownCache::new(self.pool().clone()),
             panics_on: doc,
             panicked: AtomicUsize::new(0),
+        });
+        self.state.markdown_cache = Some(cache.clone());
+        cache
+    }
+
+    /// A cache that deletes `doc` right after writing its render, and counts
+    /// the pages it marks stale.
+    fn purging_cache(&mut self, doc: Uuid) -> Arc<PurgingCache> {
+        let cache = Arc::new(PurgingCache {
+            inner: PgMarkdownCache::new(self.pool().clone()),
+            pool: self.pool().clone(),
+            purges: doc,
+            marked_stale: AtomicUsize::new(0),
         });
         self.state.markdown_cache = Some(cache.clone());
         cache
@@ -459,10 +475,11 @@ impl TaskStore for FlakyTasks {
         doc_id: Uuid,
         items: &[DocTaskInput],
         write: TaskWrite,
-    ) -> Result<(), TaskStoreError> {
+        seq: IndexSeq,
+    ) -> Result<IndexWrite, TaskStoreError> {
         self.write()?;
         self.inner
-            .upsert_for_doc(workspace_id, doc_id, items, write)
+            .upsert_for_doc(workspace_id, doc_id, items, write, seq)
             .await
     }
 
@@ -471,10 +488,11 @@ impl TaskStore for FlakyTasks {
         workspace_id: Uuid,
         doc_id: Uuid,
         items: &[DocTaskInput],
-    ) -> Result<(), TaskStoreError> {
+        seq: IndexSeq,
+    ) -> Result<IndexWrite, TaskStoreError> {
         self.write()?;
         self.inner
-            .sync_for_doc_quiet(workspace_id, doc_id, items)
+            .sync_for_doc_quiet(workspace_id, doc_id, items, seq)
             .await
     }
 
@@ -609,6 +627,101 @@ impl MarkdownCacheStore for PanickyCache {
     }
 
     async fn mark_stale(&self, doc_id: Uuid) -> Result<(), MarkdownCacheError> {
+        self.inner.mark_stale(doc_id).await
+    }
+
+    async fn invalidate(&self, doc_id: Uuid) -> Result<(), MarkdownCacheError> {
+        self.inner.invalidate(doc_id).await
+    }
+
+    async fn start_sweep_attempt(
+        &self,
+        doc_id: Uuid,
+        renderer_version: i32,
+        max_attempts: i32,
+    ) -> Result<bool, MarkdownCacheError> {
+        self.inner
+            .start_sweep_attempt(doc_id, renderer_version, max_attempts)
+            .await
+    }
+
+    async fn finish_sweep_attempt(&self, doc_id: Uuid) -> Result<(), MarkdownCacheError> {
+        self.inner.finish_sweep_attempt(doc_id).await
+    }
+}
+
+/// The markdown cache, except that the page `purges` is deleted right after
+/// its render is written, as a purge that lands mid-refresh would, and that
+/// it counts the pages it marks stale.
+struct PurgingCache {
+    inner: PgMarkdownCache,
+    pool: PgPool,
+    purges: Uuid,
+    marked_stale: AtomicUsize,
+}
+
+impl PurgingCache {
+    /// How many times a page was marked stale so far.
+    fn marked_stale(&self) -> usize {
+        self.marked_stale.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl MarkdownCacheStore for PurgingCache {
+    async fn get_if_fresh(
+        &self,
+        doc_id: Uuid,
+        current_seq: i64,
+    ) -> Result<Option<MarkdownCacheEntry>, MarkdownCacheError> {
+        self.inner.get_if_fresh(doc_id, current_seq).await
+    }
+
+    async fn get(&self, doc_id: Uuid) -> Result<Option<MarkdownCacheEntry>, MarkdownCacheError> {
+        self.inner.get(doc_id).await
+    }
+
+    async fn put(
+        &self,
+        doc_id: Uuid,
+        rendered_at_seq: i64,
+        markdown: &str,
+    ) -> Result<(), MarkdownCacheError> {
+        self.inner.put(doc_id, rendered_at_seq, markdown).await
+    }
+
+    async fn put_rendered(
+        &self,
+        doc_id: Uuid,
+        rendered_at_seq: i64,
+        markdown: &str,
+        renderer_version: i32,
+    ) -> Result<bool, MarkdownCacheError> {
+        let newest = self
+            .inner
+            .put_rendered(doc_id, rendered_at_seq, markdown, renderer_version)
+            .await?;
+        if doc_id == self.purges {
+            sqlx::query("DELETE FROM documents WHERE id = $1")
+                .bind(doc_id)
+                .execute(&self.pool)
+                .await
+                .unwrap();
+        }
+        Ok(newest)
+    }
+
+    async fn stale_ids(
+        &self,
+        current: i32,
+        after: Option<Uuid>,
+        limit: i64,
+    ) -> Result<Vec<Uuid>, MarkdownCacheError> {
+        self.inner.stale_ids(current, after, limit).await
+    }
+
+    async fn mark_stale(&self, doc_id: Uuid) -> Result<(), MarkdownCacheError> {
+        self.marked_stale.fetch_add(1, Ordering::SeqCst);
         self.inner.mark_stale(doc_id).await
     }
 
@@ -1193,4 +1306,25 @@ async fn sweep_leaves_a_page_stale_when_its_link_write_fails() {
         .unwrap();
     assert_eq!(h.cache_row(source).await.unwrap().0, RENDERER_VERSION);
     assert_eq!(h.links().await, [(source, target)]);
+}
+
+/// A page deleted after its render was written and before its indexes are
+/// is gone, not a failed write: the refresh writes no links or tasks for it
+/// and marks nothing stale.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_deleted_mid_refresh_is_not_marked_stale() {
+    let mut h = Harness::new().await;
+    let target = h.empty_page("a").await;
+    let doc = h
+        .page("b", &format!("- [ ] one\n\n[t](knot://doc/{target})\n"))
+        .await;
+    let cache = h.purging_cache(doc);
+
+    refresh_markdown_and_index(&h.state, doc, None)
+        .await
+        .unwrap();
+
+    assert_eq!(cache.marked_stale(), 0);
+    assert!(h.links().await.is_empty());
+    assert!(h.tasks(doc).await.is_empty());
 }

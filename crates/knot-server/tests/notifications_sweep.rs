@@ -4,11 +4,14 @@
 use chrono::{Duration, Utc};
 use knot_server::notifications_sweep;
 use knot_storage::{
-    DocStore, DocTaskInput, NewNotification, NotificationKind, NotificationStore, PgDocStore,
-    PgNotificationStore, PgTaskStore, PgUserStore, PgWorkspaceStore, TaskStore, TaskWrite,
-    UserStore, WorkspaceRole, WorkspaceStore, sort_key_between,
+    DocStore, DocTaskInput, IndexSeq, NewNotification, NotificationKind, NotificationStore,
+    PgDocStore, PgNotificationStore, PgTaskStore, PgUserStore, PgWorkspaceStore, TaskStore,
+    TaskWrite, UserStore, WorkspaceRole, WorkspaceStore, sort_key_between,
 };
 use uuid::Uuid;
+
+/// The guard seq of a task write in a test that doesn't race refreshes.
+const SEQ_ZERO: IndexSeq = IndexSeq::from_update_seq(0);
 
 #[tokio::test(flavor = "multi_thread")]
 async fn overdue_task_emits_once_per_day_even_across_concurrent_sweeps() {
@@ -51,6 +54,7 @@ async fn overdue_task_emits_once_per_day_even_across_concurrent_sweeps() {
                 due_at: Some(Utc::now() - Duration::days(1)),
             }],
             TaskWrite::Edit(Some(alice.id)),
+            SEQ_ZERO,
         )
         .await
         .unwrap();
@@ -139,6 +143,7 @@ async fn task_due_survives_a_reorder_without_re_notifying() {
             doc.id,
             std::slice::from_ref(&overdue),
             TaskWrite::Edit(Some(alice.id)),
+            SEQ_ZERO,
         )
         .await
         .unwrap();
@@ -167,6 +172,7 @@ async fn task_due_survives_a_reorder_without_re_notifying() {
             doc.id,
             &[inserted_above, shifted],
             TaskWrite::Edit(Some(alice.id)),
+            SEQ_ZERO,
         )
         .await
         .unwrap();
@@ -231,6 +237,7 @@ async fn a_checked_task_is_never_overdue() {
                 due_at: Some(Utc::now() - Duration::days(3)),
             }],
             TaskWrite::Edit(Some(alice.id)),
+            SEQ_ZERO,
         )
         .await
         .unwrap();
@@ -367,6 +374,7 @@ async fn only_tasks_that_went_overdue_this_week_notify() {
                 overdue_since(1, "eight days late", 8),
             ],
             TaskWrite::Edit(Some(alice.id)),
+            SEQ_ZERO,
         )
         .await
         .unwrap();
@@ -432,11 +440,17 @@ async fn archived_pages_and_former_members_are_not_swept() {
     };
     let tasks = PgTaskStore::new(pool.clone());
     tasks
-        .upsert_for_doc(ws.id, archived.id, &[overdue(bob)], TaskWrite::Copy)
+        .upsert_for_doc(
+            ws.id,
+            archived.id,
+            &[overdue(bob)],
+            TaskWrite::Copy,
+            SEQ_ZERO,
+        )
         .await
         .unwrap();
     tasks
-        .upsert_for_doc(ws.id, live.id, &[overdue(carol)], TaskWrite::Copy)
+        .upsert_for_doc(ws.id, live.id, &[overdue(carol)], TaskWrite::Copy, SEQ_ZERO)
         .await
         .unwrap();
     docs.archive(ws.id, archived.id, alice).await.unwrap();

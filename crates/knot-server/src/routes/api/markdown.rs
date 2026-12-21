@@ -269,7 +269,10 @@ pub(crate) async fn index_copied_tasks(
 ) {
     if let (Some(tasks), Some(docs)) = (state.tasks.as_deref(), state.docs.as_deref()) {
         let copy = TaskIndex::Write(knot_storage::TaskWrite::Copy);
-        index_tasks(tasks, docs, doc_id, page, copy).await;
+        // The page was just created, so its only refresh so far, if any, is
+        // the empty page's at seq 0: a write at 0 follows that one and still
+        // lands, and a refresh of the copied content, at a later seq, wins.
+        index_tasks(tasks, docs, doc_id, page, copy, IndexSeq::NEW_PAGE).await;
     }
 }
 
@@ -325,7 +328,9 @@ async fn render_and_index(
     let index_seq = IndexSeq::from_update_seq(seq);
     let links_ok = index_links(state, doc_id, &text, index_seq).await;
     let tasks_ok = match (state.tasks.as_deref(), state.docs.as_deref()) {
-        (Some(tasks), Some(docs)) => index_tasks(tasks, docs, doc_id, transient, task_index).await,
+        (Some(tasks), Some(docs)) => {
+            index_tasks(tasks, docs, doc_id, transient, task_index, index_seq).await
+        }
         _ => true,
     };
     // When the task rows or the links weren't written, the row says the
@@ -351,8 +356,8 @@ async fn index_links(state: &AppState, doc_id: Uuid, markdown: &str, seq: IndexS
     let workspace_id = match docs.get(doc_id).await {
         Ok(Some(doc)) => doc.workspace_id,
         Ok(None) => {
-            tracing::warn!(%doc_id, "link reindex: doc not found");
-            return false;
+            tracing::debug!(%doc_id, "link reindex skipped: the page is gone");
+            return true;
         }
         Err(e) => {
             tracing::warn!(error=?e, %doc_id, "link reindex: doc lookup failed");
@@ -397,14 +402,17 @@ fn record_index_write(doc_id: Uuid, index: &'static str, seq: IndexSeq, outcome:
     }
 }
 
-/// Write the page's task rows, read from `page`, as `task_index` says.
-/// Returns whether they were written; failures are logged.
+/// Write the page's task rows, read from `page`, its state at `seq`, as
+/// `task_index` says. Returns false when the write failed (logged) or
+/// `task_index` is `Skip`: a write skipped because a later refresh had
+/// already written the tasks, or because the page is gone, is true.
 async fn index_tasks(
     tasks: &dyn knot_storage::TaskStore,
     docs: &dyn knot_storage::DocStore,
     doc_id: Uuid,
     page: &knot_crdt::DocHandle,
     task_index: TaskIndex,
+    seq: IndexSeq,
 ) -> bool {
     // From the page itself, so that listing index k is the item the
     // `/tasks` toggle with index k flips (spec A11, A12).
@@ -422,8 +430,8 @@ async fn index_tasks(
     let workspace_id = match docs.get(doc_id).await {
         Ok(Some(doc)) => doc.workspace_id,
         Ok(None) => {
-            tracing::warn!(%doc_id, "task reindex: doc not found");
-            return false;
+            tracing::debug!(%doc_id, "task reindex skipped: the page is gone");
+            return true;
         }
         Err(e) => {
             tracing::warn!(error=?e, %doc_id, "task reindex: doc lookup failed");
@@ -433,18 +441,21 @@ async fn index_tasks(
     let written = match task_index {
         TaskIndex::Quiet => {
             tasks
-                .sync_for_doc_quiet(workspace_id, doc_id, &inputs)
+                .sync_for_doc_quiet(workspace_id, doc_id, &inputs, seq)
                 .await
         }
         TaskIndex::Write(write) => {
             tasks
-                .upsert_for_doc(workspace_id, doc_id, &inputs, write)
+                .upsert_for_doc(workspace_id, doc_id, &inputs, write, seq)
                 .await
         }
         TaskIndex::Skip => return false,
     };
     match written {
-        Ok(()) => true,
+        Ok(outcome) => {
+            record_index_write(doc_id, "tasks", seq, outcome);
+            true
+        }
         Err(e) => {
             tracing::warn!(error=?e, %doc_id, "task reindex failed");
             false
@@ -676,11 +687,12 @@ mod tests {
         }
     }
 
-    /// Remembers the name of every counter registered with it, and adds up
-    /// what they count.
+    /// Remembers the name and the labels of every counter registered with
+    /// it, and adds up what they count.
     #[derive(Default)]
     struct Counters {
         names: Mutex<Vec<String>>,
+        labels: Mutex<Vec<Vec<(String, String)>>>,
         total: Arc<Total>,
     }
 
@@ -712,6 +724,11 @@ mod tests {
             _: &metrics::Metadata<'_>,
         ) -> metrics::Counter {
             self.names.lock().unwrap().push(key.name().to_owned());
+            self.labels.lock().unwrap().push(
+                key.labels()
+                    .map(|label| (label.key().to_owned(), label.value().to_owned()))
+                    .collect(),
+            );
             metrics::Counter::from_arc(self.total.clone())
         }
         fn register_gauge(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
@@ -740,22 +757,33 @@ mod tests {
         assert_eq!(counters.total.0.load(Ordering::Relaxed), 2);
     }
 
-    /// Only a write that a later refresh got ahead of counts: a written one
-    /// is the normal case, and a page purged mid-refresh is no guard skip.
+    /// Only a write that a later refresh got ahead of counts, labelled with
+    /// its index: a written one is the normal case, and a page purged
+    /// mid-refresh is no guard skip.
     #[test]
     fn a_skipped_index_write_is_counted_and_nothing_else_is() {
         let counters = Counters::default();
         let index_seq = IndexSeq::from_update_seq(5);
         metrics::with_local_recorder(&counters, || {
-            record_index_write(Uuid::nil(), "links", index_seq, IndexWrite::Written);
-            record_index_write(Uuid::nil(), "links", index_seq, IndexWrite::PageGone);
-            record_index_write(Uuid::nil(), "links", index_seq, IndexWrite::Skipped);
+            for index in ["links", "tasks"] {
+                record_index_write(Uuid::nil(), index, index_seq, IndexWrite::Written);
+                record_index_write(Uuid::nil(), index, index_seq, IndexWrite::PageGone);
+                record_index_write(Uuid::nil(), index, index_seq, IndexWrite::Skipped);
+            }
         });
         assert_eq!(
             *counters.names.lock().unwrap(),
-            ["knot_index_writes_skipped_total"]
+            [
+                "knot_index_writes_skipped_total",
+                "knot_index_writes_skipped_total"
+            ]
         );
-        assert_eq!(counters.total.0.load(Ordering::Relaxed), 1);
+        let index_label = |index: &str| vec![("index".to_owned(), index.to_owned())];
+        assert_eq!(
+            *counters.labels.lock().unwrap(),
+            [index_label("links"), index_label("tasks")]
+        );
+        assert_eq!(counters.total.0.load(Ordering::Relaxed), 2);
     }
 
     /// A page nested past the writer's depth limit counts under a counter
