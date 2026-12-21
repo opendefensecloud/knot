@@ -691,6 +691,29 @@ DELETE FROM _sqlx_migrations WHERE version = 20261217120000;
 
 then roll back. Everyone is back on the classic sidebar, and their choice is lost.
 
+### Upgrading from 0.13.0, 0.13.1 or 0.14.0
+
+Upgrade to 0.15.0 from 0.13.0, 0.13.1 or 0.14.0; coming from an older release, upgrade to 0.13.0 first (see [Upgrading from 0.11.0, 0.12.0 or 0.12.1](#upgrading-from-0110-0120-or-0121)). The `pre-upgrade` Job applies two migrations, each in its own transaction, while the old pods keep serving: `20261220120000_doc_links` creates the empty `doc_links` table, the index of links between pages that the page graph reads, and `20261221120000_doc_index_seqs` creates the empty `doc_index_seqs` table, which records for each page the edit its link and task indexes were last written from. Neither copies or rewrites anything.
+
+Their foreign keys need `SHARE ROW EXCLUSIVE` locks: `doc_links` on `documents` and `workspaces`, `doc_index_seqs` on `documents`. Each migration takes its locks through `knot_lock_tables`, in attempts 0.5 s apart that each wait at most 100 ms, and commits at once. Page writes and changes to workspaces pause for those moments; page loads go on. Each gives up after 45 s rather than queueing writes behind a long transaction, so don't upgrade while `pg_dump` or another long transaction runs on the database. Pass `helm upgrade --timeout` of at least 3 minutes plus the time your rollout usually takes.
+
+If the upgrade halts, `SELECT version FROM _sqlx_migrations WHERE version IN (20261220120000, 20261221120000)` tells which migrations committed; a halt can leave only the first. No rows: nothing was applied and the old release keeps working; re-run the upgrade once the long transaction has finished. One row: `20261221120000_doc_index_seqs` gave up on its lock; re-run the upgrade as soon as the long transaction on `documents` has finished, since old pods that restart crash-loop until then on a database with a migration they don't know. Two rows: both committed; re-run the upgrade now.
+
+**The graph fills in after the upgrade.** The new pods re-index every existing page once in the background, about 3 minutes per 1,000 pages; until a page has been re-indexed, its links are missing from the graph. The same pass repairs task rows that overlapping refreshes of a page left behind. Links to knot pages written as web addresses count too: `/doc/…` addresses under any host name, and short links under the instance's `baseUrl` (see [Quick install](#quick-install)). With `baseUrl` unset, the chart's default, Copy link produces host-less short links such as `/aB3cdE2`, and those don't count.
+
+**Rolling back** needs no database restore. Let a running migrate Job finish first. If neither migration committed, there is nothing to undo. Otherwise, at a quiet moment, run this; it works whether one or both committed:
+
+```sql
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+DROP TABLE IF EXISTS doc_index_seqs;
+DROP TABLE IF EXISTS doc_links;
+DELETE FROM _sqlx_migrations WHERE version IN (20261220120000, 20261221120000);
+COMMIT;
+```
+
+then roll back. The `DROP`s lock `documents` and `workspaces` (`ACCESS EXCLUSIVE`, which dropping the tables' foreign keys needs) until the `COMMIT`, so all page loads and page writes pause while they wait for those locks, each wait capped at 5 s, and while they hold them. If it fails with `canceling statement due to lock timeout`, nothing was changed: run it again once the long transaction on `documents` has finished. The old release keeps serving the cached Markdown this release wrote. Upgrading again re-indexes every page once more.
+
 ## Operational notes
 
 - **Healthchecks** — readiness `/api/readyz`, liveness `/api/healthz`. Disable with `probes.enabled=false` if you want to debug a wedged pod.

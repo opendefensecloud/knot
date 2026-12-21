@@ -8,8 +8,25 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-21
+
+knot now shows how pages link to each other: the graph maps the links
+between pages, and each page can show its neighbours. A link to another
+page counts whether it was made with `[[`, pasted, or written as the
+page's `/doc/…` address, so most links from before this release count
+too; short links count only when `baseUrl` is set (see Upgrading). Tasks
+removed from a page no longer come back when two refreshes of the page
+overlap.
+
+Two database migrations run on upgrade: read Upgrading first, and don't
+upgrade while a database backup runs. Existing pages are re-indexed in the
+background afterwards. Rolling back needs no database restore. People get
+the web app changes once they reload.
+
 ### Upgrading
-- Upgrade from 0.14.0. Two database migrations run on upgrade.
+- Upgrade from 0.13.0, 0.13.1 or 0.14.0; coming from an older release,
+  upgrade to 0.13.0 first. The chart README's "Upgrading from 0.13.0,
+  0.13.1 or 0.14.0" has the steps. Two database migrations run on upgrade.
   `20261220120000_doc_links` creates the empty `doc_links` table, the
   index of links between pages that the graph reads. Its foreign keys
   need a `SHARE ROW EXCLUSIVE` lock on `documents` and `workspaces`,
@@ -19,7 +36,7 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
   page loads go on. It gives up after 45 s instead of queueing writes
   behind a long transaction; if it gives up, re-run the upgrade once that
   transaction has finished. Pass `helm upgrade --timeout` of at least
-  3 minutes plus your rollout time. 0.14.0 pods that restart after it
+  3 minutes plus your rollout time. Old pods that restart after it
   commits crash-loop until new pods replace them, since they don't start
   on a database with a migration they don't know.
   `20261221120000_doc_index_seqs` creates the empty `doc_index_seqs`
@@ -27,13 +44,11 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
   writes. Its foreign key takes a `SHARE ROW EXCLUSIVE` lock on
   `documents` only, through `knot_lock_tables`, like `doc_links`. The
   background re-indexing below also fills this table; it is the same
-  single pass, not a second one.
+  single pass, not a second one. (#144, #147)
 - The graph fills in over the minutes after the upgrade, while existing
   pages are re-indexed in the background: about 3 minutes per 1,000
   pages. Until a page has been re-indexed, its links are missing from the
-  graph. From 0.14.0 this is one pass. An instance built from `main` after
-  the page graph landed re-indexes every page once more, which adds the
-  links written as addresses.
+  graph. (#144)
 - Links to knot pages written as web addresses count in the graph too:
   links pasted before the upgrade, links copied out of DOCX or ODT
   exports, and links agents wrote. That covers `/doc/…` addresses, under
@@ -44,7 +59,7 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
   pages again with `[[`. The editor shows a `/doc/…` address on the host
   you are using as a page link, with the page's title in place of the
   address when the link's text is the address itself. The page's content
-  doesn't change. Short links keep looking like ordinary links.
+  doesn't change. Short links keep looking like ordinary links. (#148)
 - Markdown exports and imports over HTTP (`GET` and `POST
   /api/docs/{id}/markdown`, which MCP `read_page` and `append_to_page`
   use, and workspace import) now finish their re-indexing in the
@@ -55,10 +70,11 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
   `knot_index_writes_skipped_total{index="links"|"tasks"}`, counts index
   writes skipped because a newer refresh of the page had already written
   them. Occasional skips are expected: each is an overlap that the new
-  guard settled.
-- Rolling back to 0.14.0 needs no database restore. Let a running
-  migrate Job finish first. Then check which of the two migrations
-  committed, since a halted upgrade can leave only the first:
+  guard settled. (#147)
+- Rolling back to the release you upgraded from needs no database
+  restore. Let a running migrate Job finish first. Then check which of
+  the two migrations committed, since a halted upgrade can leave only the
+  first:
 
   ```sql
   SELECT version FROM _sqlx_migrations
@@ -79,15 +95,16 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 
   Nothing has to be marked for re-indexing. Upgrading again creates
   `doc_index_seqs` empty, so the background pass re-indexes every page
-  once, as on the first upgrade. 0.14.0 keeps serving the cached Markdown
-  this release wrote: renderer version 4 writes the same Markdown as
-  0.14.0's version 2 and only adds the link index. The `DROP`s lock
+  once, as on the first upgrade. 0.13.x and 0.14.0 keep serving the cached
+  Markdown this release wrote: renderer version 4 writes the same Markdown
+  as their version 2 and only adds the link index. The `DROP`s lock
   `documents` and `workspaces` (`ACCESS EXCLUSIVE`, which dropping the
   tables' foreign keys needs) until the `COMMIT`. All page loads and page
-  writes pause while the `DROP`s wait for that lock and while they hold
-  it. It waits at most 5 s. If it fails with `canceling statement due to
-  lock timeout`, nothing was changed: run it again once the long
+  writes pause while the `DROP`s wait for those locks, each wait capped at
+  5 s, and while they hold them. If it fails with `canceling statement due
+  to lock timeout`, nothing was changed: run it again once the long
   transaction on `documents` (a `pg_dump`, a report query) has finished.
+  (#144, #147, #148)
 
 ### Added
 - The graph: a map of how pages link to each other. Open it with Graph in
@@ -96,22 +113,22 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
   or switch off Orphans to hide pages without links. Each page also has a
   Graph button that shows the pages one or two links away, and you can
   walk from page to page through it. Archived pages, templates and pages
-  you can't read are left out.
-- Pasting a link to a knot page, a short link from Copy link or a
-  `/doc/…` address, now inserts a page link, the same as `[[`, so it
-  counts in the graph. A link pasted on its own takes the page's title as
-  its text. Plain paste (Ctrl+Shift+V, Cmd+Shift+V on a Mac) and pasting
-  into code keep it an ordinary link.
+  you can't read are left out. (#144)
+- Pasting a link to a knot page, a `/doc/…` address or, when `baseUrl` is
+  set, a short link from Copy link, now inserts a page link, the same as
+  `[[`, so it counts in the graph. A link pasted on its own takes the
+  page's title as its text. Plain paste (Ctrl+Shift+V, Cmd+Shift+V on a
+  Mac) and pasting into code keep it an ordinary link. (#144)
 - A link to a `/doc/…` address on the host you are using, such as one
   pasted before page links existed, shows as a page link in the editor
   and opens the page in the same tab. When the link's text is the address
   itself, the page's title shows in its place, or "Restricted page" when
-  you can't open it. The page's content doesn't change.
+  you can't open it. The page's content doesn't change. (#148)
 - Agents connected over MCP are told to link pages as
   `[Title](knot://doc/<id>)`, with the id from `search` or `list_pages`,
   rather than by the page's web address: the page link `[[` makes, which
   public shares and exports handle as a link to a page. `docs/mcp.md`
-  suggests the same line for your own agent instructions.
+  suggests the same line for your own agent instructions. (#148)
 
 ### Fixed
 - While a proxy or sign-in page answers in knot's place, opening a short
@@ -119,12 +136,13 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
   without saying why. knot now says it couldn't open the link and to try
   again, or that it couldn't get a link. The same happens when the
   connection drops, where opening a short link used to stay at "Opening…".
+  (#146)
 - Removed or reassigned tasks no longer come back on `/tasks` or notify
   their assignee again when two refreshes of a page overlap. This happened
   with several replicas, or when an agent read a page while someone edited
   it. A page whose Markdown export request was cancelled midway still gets
   its tasks indexed. After the upgrade, every page is re-indexed once in
-  the background, which also repairs task rows this left behind.
+  the background, which also repairs task rows this left behind. (#147)
 
 ## [0.14.0] - 2026-12-20
 
@@ -2386,7 +2404,8 @@ First tagged release. Feature-complete for single-workspace teams.
 - Helm chart with migrate hook, NetworkPolicy, ServiceMonitor, PrometheusRule,
   and multi-arch (amd64 + arm64) scratch image.
 
-[Unreleased]: https://github.com/opendefensecloud/knot/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/opendefensecloud/knot/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/opendefensecloud/knot/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/opendefensecloud/knot/compare/v0.13.1...v0.14.0
 [0.13.1]: https://github.com/opendefensecloud/knot/compare/v0.13.0...v0.13.1
 [0.13.0]: https://github.com/opendefensecloud/knot/compare/v0.12.1...v0.13.0
