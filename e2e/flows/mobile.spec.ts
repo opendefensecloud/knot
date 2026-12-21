@@ -72,10 +72,10 @@ test("mobile: the document header fits the viewport", async ({ page }) => {
   await page.waitForURL(/\/doc\/.+/);
   await expect(page.getByTestId("doc-page")).toBeVisible();
 
-  // The header action row carries eleven controls for the page's owner, the
-  // audit log link among them. Without wrapping it is far wider than the
-  // 327px content box, pushing the last buttons off-screen and giving <main>
-  // a horizontal scrollbar.
+  // The header action row carries twelve controls for the page's owner, the
+  // graph button and the audit log link among them. Without wrapping it is
+  // far wider than the 327px content box, pushing the last buttons
+  // off-screen and giving <main> a horizontal scrollbar.
   const overflow = await page.evaluate(() => {
     const m = document.querySelector("main")!;
     return m.scrollWidth - m.clientWidth;
@@ -85,6 +85,7 @@ test("mobile: the document header fits the viewport", async ({ page }) => {
   // Every control must be reachable, not merely non-overflowing.
   for (const id of [
     "toggle-edit-mode",
+    "open-graph",
     "open-audit",
     "toggle-markdown",
     "doc-export",

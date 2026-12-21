@@ -593,5 +593,37 @@ describe("pasted knot URLs", () => {
         { text: " is the plan", href: null },
       ]);
     });
+
+    it("converts when a Y.Doc listener dispatches while the paste is written to the Y.Doc", async () => {
+      // KnotEditor refreshes the comment and suggestion highlights on every
+      // Y.Doc update. y-sync writes the paste into the Y.Doc from its plugin
+      // view, so that refresh dispatches before this step's view has taken
+      // the paste's records.
+      const lookup = controllableLookup();
+      bound = mount({ resolveShortCode: lookup.resolveShortCode });
+      const editor = bound.editor;
+      bound.ydoc.on("update", () => {
+        if (!editor.isDestroyed) editor.view.dispatch(editor.state.tr.setMeta("highlightRefresh", true));
+      });
+      editor.view.pasteText(SHORT_URL, pasteEvent());
+      expect(lookup.resolveShortCode).toHaveBeenCalledWith(CODE);
+
+      lookup.answer(CODE, A);
+      await tick();
+
+      expect(linkRuns(bound)).toEqual([{ text: "Roadmap", href: DOC_A }]);
+    });
+
+    it("a transaction that changes no content does not take the records a second time", () => {
+      const lookup = controllableLookup();
+      bound = mount({ resolveShortCode: lookup.resolveShortCode });
+      bound.editor.view.pasteText(SHORT_URL, pasteEvent());
+      expect(lookup.resolveShortCode).toHaveBeenCalledTimes(1);
+
+      bound.editor.view.dispatch(bound.editor.state.tr.setMeta("someMeta", true));
+      placeSelection(bound, 1);
+
+      expect(lookup.resolveShortCode).toHaveBeenCalledTimes(1);
+    });
   });
 });

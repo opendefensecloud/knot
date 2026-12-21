@@ -8,6 +8,44 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 
 ## [Unreleased]
 
+### Upgrading
+- One database migration runs on upgrade: `20261220120000_doc_links`
+  creates the empty `doc_links` table, the index of links between pages
+  that the graph reads. Its foreign keys need a `SHARE ROW EXCLUSIVE` lock
+  on `documents` and `workspaces`, which it takes through
+  `knot_lock_tables`, in attempts that each wait at most 100 ms; once it
+  has them it creates the table and commits at once. Page writes and
+  changes to workspaces pause for those moments; page loads go on. It
+  gives up after 45 s instead of queueing writes behind a long
+  transaction; if it gives up, re-run the upgrade once that transaction
+  has finished. Pods of the previous version that restart after it
+  commits crash-loop until new pods replace them, since they don't start
+  on a database with a migration they don't know.
+- The graph fills in over the minutes after the upgrade, while existing
+  pages are re-indexed in the background: about 3 minutes per 1,000
+  pages. Until a page has been re-indexed, its links are missing from the
+  graph.
+- Links to knot pages pasted before the upgrade stay ordinary links and
+  don't count in the graph. Linking the page again with `[[`, or pasting
+  the link again, makes it a page link.
+- Rolling back needs no database restore: run `DROP TABLE doc_links;` and
+  `DELETE FROM _sqlx_migrations WHERE version = 20261220120000;` in one
+  transaction, then roll back.
+
+### Added
+- The graph: a map of how pages link to each other. Open it with Graph in
+  the sidebar or "Go to Graph" in the command palette. Find a page by name
+  to see what it links to and what links to it; switch on the page tree,
+  or switch off Orphans to hide pages without links. Each page also has a
+  Graph button that shows the pages one or two links away, and you can
+  walk from page to page through it. Archived pages, templates and pages
+  you can't read are left out.
+- Pasting a link to a knot page, a short link from Copy link or a
+  `/doc/…` address, now inserts a page link, the same as `[[`, so it
+  counts in the graph. A link pasted on its own takes the page's title as
+  its text. Plain paste (Ctrl+Shift+V, Cmd+Shift+V on a Mac) and pasting
+  into code keep it an ordinary link.
+
 ## [0.14.0] - 2026-12-20
 
 knot can now be shared memory for AI agents: they connect over MCP to

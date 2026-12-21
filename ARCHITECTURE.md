@@ -22,6 +22,7 @@ knot-server (axum, Rust, single binary)
        ├─ documents, document_grants
        ├─ doc_updates, doc_snapshots          (CRDT persistence)
        ├─ doc_markdown_cache                  (export)
+       ├─ doc_links                           (page link index, graph)
        └─ acl_invalidations                   (LISTEN/NOTIFY for ACL revoke)
 ```
 

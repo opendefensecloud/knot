@@ -30,8 +30,12 @@
  * state (`PendingShortLink`) and leaves the ordinary link for now.
  *
  * Short links resolve after the paste (`resolvePastedShortLinks`). The
- * records live for the paste's own dispatch only: the plugin view takes
- * them once the paste is in the Y.Doc, and the next dispatch clears them.
+ * records live until the next dispatch that changes the document: the
+ * plugin view takes them once the paste is in the Y.Doc, and only once
+ * (by identity). A dispatch that changes nothing keeps them, because one
+ * can come before the view has taken them: y-sync writes the paste into
+ * the Y.Doc from its own plugin view, and KnotEditor answers every Y.Doc
+ * update with a highlight refresh, dispatched from inside that write.
  * The view ties each link to Yjs relative positions, since a peer's edit
  * reaches ProseMirror as a whole-document replace that ProseMirror mapping
  * cannot follow, looks up each code once, and rewrites the links whose
@@ -324,10 +328,13 @@ export const PastedPageLinksExtension = Extension.create<PastedPageLinksOptions,
           apply: (tr, value) => {
             const recorded = tr.getMeta(PASTED_PAGE_LINKS_KEY) as PastedPageLinksState | undefined;
             if (recorded) return recorded;
+            // Nothing moved: the records still hold, and the view may not
+            // have taken them yet (a dispatch from inside the paste's own
+            // view update, see the module doc). Taking them is once only.
+            if (!tr.docChanged || value.pendingShortLinks.length === 0) return value;
             // A transaction no plugin appended starts a new dispatch: the
             // plugin view took the records at the end of the last one.
             if (tr.getMeta("appendedTransaction") === undefined) return NO_PENDING_SHORT_LINKS;
-            if (!tr.docChanged || value.pendingShortLinks.length === 0) return value;
             return {
               pendingShortLinks: value.pendingShortLinks.map((pending) => ({
                 ...pending,
