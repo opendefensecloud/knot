@@ -70,6 +70,18 @@ export const Doc = docSchema;
 export const GraphLinks = v.object({ links: v.array(v.tuple([v.string(), v.string()])) });
 export type GraphLinks = v.InferOutput<typeof GraphLinks>;
 
+/** `GET|POST /api/docs/{id}/short-link`. `url` may be relative (`/<code>`)
+ *  when the install has no `base_url`, so it is not checked for a scheme. */
+export const ShortLink = v.object({
+  code: v.pipe(v.string(), v.minLength(1)),
+  url: v.pipe(v.string(), v.minLength(1)),
+});
+export type ShortLink = v.InferOutput<typeof ShortLink>;
+
+/** `GET /api/short-links/{code}`. */
+export const ShortLinkTarget = v.object({ doc_id: v.pipe(v.string(), v.uuid()) });
+export type ShortLinkTarget = v.InferOutput<typeof ShortLinkTarget>;
+
 const personRefSchema = v.object({ id: v.string(), display_name: v.string() });
 
 const docWithRoleSchema = v.object({

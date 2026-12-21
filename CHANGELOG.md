@@ -69,6 +69,13 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
   its text. Plain paste (Ctrl+Shift+V, Cmd+Shift+V on a Mac) and pasting
   into code keep it an ordinary link.
 
+### Fixed
+- Opening a short link, or using Copy link, while a proxy or sign-in page
+  answers in knot's place no longer opens a broken page or copies
+  "undefined". knot now says it couldn't open the link and to try again, or
+  that it couldn't get a link. The same happens when the connection drops,
+  where opening a short link used to stay at "Opening…".
+
 ## [0.14.0] - 2026-12-20
 
 knot can now be shared memory for AI agents: they connect over MCP to

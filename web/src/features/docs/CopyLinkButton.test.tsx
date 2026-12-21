@@ -104,6 +104,30 @@ describe("CopyLinkButton", () => {
     );
   });
 
+  it("a proxy page answering 200 copies nothing and says so", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      () => Promise.resolve(new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } })),
+    );
+    const notify = vi.fn();
+    useUi.setState({ notify });
+    render(<CopyLinkButton docId="d1" archived={false} />);
+    fireEvent.click(screen.getByTestId("copy-link"));
+    await waitFor(() => expect(notify).toHaveBeenCalled());
+    expect(notify).toHaveBeenCalledExactlyOnceWith("error", "Couldn't get a link for this page.");
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
+  it("offline copies nothing and says so", async () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Failed to fetch"));
+    const notify = vi.fn();
+    useUi.setState({ notify });
+    render(<CopyLinkButton docId="d1" archived={false} />);
+    fireEvent.click(screen.getByTestId("copy-link"));
+    await waitFor(() => expect(notify).toHaveBeenCalled());
+    expect(notify).toHaveBeenCalledExactlyOnceWith("error", "Couldn't get a link for this page.");
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
   it("falls back to showing the link when the clipboard refuses", async () => {
     vi.spyOn(shortLinksApi, "getOrCreate").mockResolvedValue({ ok: LINK });
     writeText.mockRejectedValue(new Error("denied"));

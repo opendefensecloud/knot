@@ -61,6 +61,21 @@ describe("ShortLinkResolver", () => {
     expect(screen.queryByText("This link doesn't exist or you don't have access to it.")).toBeNull();
   });
 
+  it("a proxy page answering 200 asks to try again instead of opening a broken page", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      () => Promise.resolve(new Response("<html>Sign in</html>", { status: 200, headers: { "Content-Type": "text/html" } })),
+    );
+    renderAt("/k3x9Fa7");
+    expect(await screen.findByText("Couldn't open this link. Try again in a moment.")).toBeTruthy();
+    expect(screen.queryByTestId("where")).toBeNull();
+  });
+
+  it("offline asks to try again", async () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Failed to fetch"));
+    renderAt("/k3x9Fa7");
+    expect(await screen.findByText("Couldn't open this link. Try again in a moment.")).toBeTruthy();
+  });
+
   it("ignores a path that is not a code", async () => {
     const resolve = vi.spyOn(shortLinksApi, "resolve");
     for (const path of ["/abcdefg", "/favicon.ico"]) {
