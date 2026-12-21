@@ -22,6 +22,8 @@ export type GraphSimulation = {
   positions: ReadonlyMap<string, { x: number; y: number }>;
   /** The node nearest to (x, y) within `radius`, in graph coordinates. */
   find: (x: number, y: number, radius: number) => string | null;
+  /** The node whose dot covers (x, y), give or take `slack`; see `nodeAt`. */
+  hit: (x: number, y: number, slack: number) => string | null;
   /** Move a node by hand: it stays pinned where it is dropped. */
   drag: (id: string, x: number, y: number, phase: "start" | "move" | "end") => void;
 };
@@ -56,6 +58,43 @@ function structureKey(graph: Graph, extraEdges: readonly GraphEdge[]): string {
   const ids = graph.nodes.map((node) => `${node.id}:${node.degree}`).sort();
   const edges = [...graph.edges, ...extraEdges].map((edge) => `${edge.source}>${edge.target}`).sort();
   return `${ids.join(",")}|${edges.join(",")}`;
+}
+
+/** One edge per linked pair, whichever way the links run, without self-links.
+ *  Two pages that link each other get one line and one spring: direction
+ *  shows only in the lists. Keeps the first edge seen for each pair. */
+export function undirectedEdges(edges: readonly GraphEdge[]): GraphEdge[] {
+  const seenPairs = new Set<string>();
+  const unique: GraphEdge[] = [];
+  for (const edge of edges) {
+    if (edge.source === edge.target) continue;
+    const pairKey = edge.source < edge.target ? `${edge.source}\n${edge.target}` : `${edge.target}\n${edge.source}`;
+    if (seenPairs.has(pairKey)) continue;
+    seenPairs.add(pairKey);
+    unique.push(edge);
+  }
+  return unique;
+}
+
+/** The node whose dot contains (x, y), give or take `slack`. Where dots
+ *  overlap or sit close, the one whose edge is nearest (distance minus
+ *  radius) wins, so a big dot's rim beats a small neighbour's centre. */
+export function nodeAt(
+  nodes: Iterable<{ id: string; x: number; y: number; radius: number }>,
+  x: number,
+  y: number,
+  slack: number,
+): string | null {
+  let bestId: string | null = null;
+  let bestGap = slack;
+  for (const node of nodes) {
+    const gap = Math.hypot(node.x - x, node.y - y) - node.radius;
+    if (gap <= bestGap) {
+      bestGap = gap;
+      bestId = node.id;
+    }
+  }
+  return bestId;
 }
 
 function requestFrame(callback: () => void): number | null {
@@ -138,7 +177,7 @@ export function useGraphSimulation(
     structureRef.current = key;
 
     if (structureChanged) {
-      const allEdges = [...graph.edges, ...extraEdges];
+      const allEdges = [...undirectedEdges(graph.edges), ...extraEdges];
       const neighbours = new Map<string, string[]>();
       for (const { source, target } of allEdges) {
         if (source === target) continue;
@@ -229,10 +268,26 @@ export function useGraphSimulation(
     () => ({
       positions,
       find: (x, y, radius) => simulationRef.current?.find(x, y, radius)?.id ?? null,
+      hit: (x, y, slack) => nodeAt(positions.values(), x, y, slack),
       drag: (id, x, y, phase) => {
         const simulation = simulationRef.current;
+        if (!simulation) return;
         const node = positions.get(id);
-        if (!simulation || !node || id === pinnedRef.current) return;
+        if (!node || id === pinnedRef.current) {
+          // The node left the graph or became the pin mid-drag: there is
+          // nothing to move, but the drag itself must still end.
+          if (phase === "end" && draggingRef.current !== null) {
+            draggingRef.current = null;
+            if (reducedMotionRef.current) {
+              simulation.alpha(GENTLE_REHEAT);
+              settleInChunks(simulation, frameRef, () => onTickRef.current());
+            } else {
+              simulation.alphaTarget(0);
+              if (frameRef.current === null) frameRef.current = requestFrame(() => stepRef.current());
+            }
+          }
+          return;
+        }
         node.fx = x;
         node.fy = y;
         node.x = x;

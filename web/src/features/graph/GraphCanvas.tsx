@@ -15,7 +15,7 @@ import {
 
 import type { Graph, GraphEdge } from "./buildGraph";
 import { labelText, LABEL_ZOOM, nodeRadius, resolveSectionColours, useGraphTheme } from "./graphDraw";
-import { useGraphSimulation } from "./useGraphSimulation";
+import { undirectedEdges, useGraphSimulation } from "./useGraphSimulation";
 
 export type GraphCanvasHandle = { zoomBy(factor: number): void; fit(): void; centreOn(id: string): void };
 export type GraphCanvasProps = {
@@ -43,7 +43,6 @@ const FIT_PADDING_PX = 40;
 const CLICK_SLOP_PX = 4;
 /** Extra reach around a dot for the pointer to count as on it. */
 const HIT_SLOP_PX = 4;
-const MAX_NODE_RADIUS = nodeRadius(Number.POSITIVE_INFINITY);
 const LINE_ALPHA = 0.6;
 const TREE_LINE_ALPHA = 0.35;
 const FADED_ALPHA = 0.15;
@@ -74,6 +73,8 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
   const [reducedMotion] = useState(prefersReducedMotion);
   const theme = useGraphTheme();
   const palette = useMemo(() => resolveSectionColours(graph, colours), [graph, colours]);
+  /** One line per linked pair: direction shows only in the lists. */
+  const lines = useMemo(() => undirectedEdges(graph.edges), [graph]);
   const neighbours = useMemo(() => {
     const adjacency = new Map<string, Set<string>>();
     for (const { source, target } of [...graph.edges, ...extraEdges]) {
@@ -103,7 +104,8 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
     if (!canvas || !context) return;
     const ratio = pixelRatio();
     const { x: panX, y: panY, k: scale } = transformRef.current;
-    const hovered = hoverRef.current;
+    // A hover on a page that has since left the graph is no hover.
+    const hovered = hoverRef.current !== null && graph.byId.has(hoverRef.current) ? hoverRef.current : null;
     const lit = hovered !== null ? new Set([hovered, ...(neighbours.get(hovered) ?? [])]) : null;
 
     context.setTransform(1, 0, 0, 1, 0, 0);
@@ -126,7 +128,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
         context.stroke();
       }
     };
-    strokeEdges(graph.edges, LINE_ALPHA, false);
+    strokeEdges(lines, LINE_ALPHA, false);
     strokeEdges(extraEdges, TREE_LINE_ALPHA, true);
     context.setLineDash([]);
 
@@ -188,16 +190,10 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
     return transformRef.current.invert([clientX - (rect?.left ?? 0), clientY - (rect?.top ?? 0)]);
   };
 
-  /** The node under a client point: the nearest within the largest dot's
-   *  reach, kept only if the point is on that dot (plus a little slack). */
+  /** The node whose dot is under a client point (plus a little slack). */
   const hitTest = (clientX: number, clientY: number): string | null => {
     const [graphX, graphY] = toGraph(clientX, clientY);
-    const slack = HIT_SLOP_PX / transformRef.current.k;
-    const id = simulation.find(graphX, graphY, MAX_NODE_RADIUS + slack);
-    const node = id !== null ? graph.byId.get(id) : undefined;
-    const point = id !== null ? positions.get(id) : undefined;
-    if (!node || !point) return null;
-    return Math.hypot(point.x - graphX, point.y - graphY) <= nodeRadius(node.degree) + slack ? node.id : null;
+    return simulation.hit(graphX, graphY, HIT_SLOP_PX / transformRef.current.k);
   };
 
   useLayoutEffect(() => {
@@ -268,6 +264,13 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
     };
   }, [requestDraw]);
 
+  // A hovered page that leaves the graph takes its hover with it.
+  useEffect(() => {
+    if (hoverRef.current === null || graph.byId.has(hoverRef.current)) return;
+    hoverRef.current = null;
+    if (canvasRef.current) canvasRef.current.style.cursor = "";
+  }, [graph]);
+
   useEffect(() => {
     drawRef.current();
   }, [graph, extraEdges, selectedId, centreId, theme, palette]);
@@ -327,6 +330,15 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
     return press && press.pointerId === event.pointerId ? press : null;
   };
 
+  /** Ends `press` without a click, dropping any node it was dragging. */
+  const endPress = (press: Press, clientX: number, clientY: number) => {
+    pressRef.current = null;
+    if (press.dragging && press.id !== null) {
+      const [graphX, graphY] = toGraph(clientX, clientY);
+      simulation.drag(press.id, graphX, graphY, "end");
+    }
+  };
+
   const onPointerDown = (event: PointerEvent<HTMLCanvasElement>) => {
     if (event.button !== 0) return;
     const current = pressRef.current;
@@ -339,6 +351,13 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
   };
 
   const onPointerMove = (event: PointerEvent<HTMLCanvasElement>) => {
+    const stale = pressRef.current;
+    // No button is down, so the press ended where we could not see it: a
+    // background press released outside the canvas (d3-zoom pans without
+    // capture), or a pointerup swallowed by a context menu (macOS Ctrl-click).
+    if (stale && event.buttons === 0 && (stale.id === null || stale.pointerId === event.pointerId)) {
+      endPress(stale, event.clientX, event.clientY);
+    }
     if (pressRef.current) {
       const press = pressOf(event);
       if (!press || press.id === null) return; // another pointer, or d3-zoom is panning
@@ -379,12 +398,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
   /** Pointer cancelled or capture lost: end the press without a click. */
   const onPointerCancel = (event: PointerEvent<HTMLCanvasElement>) => {
     const press = pressOf(event);
-    if (!press) return;
-    pressRef.current = null;
-    if (press.dragging && press.id !== null) {
-      const [graphX, graphY] = toGraph(event.clientX, event.clientY);
-      simulation.drag(press.id, graphX, graphY, "end");
-    }
+    if (press) endPress(press, event.clientX, event.clientY);
   };
 
   const onPointerLeave = (event: PointerEvent<HTMLCanvasElement>) => {

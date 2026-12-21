@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Graph, GraphEdge, GraphNode } from "./buildGraph";
 import { GraphCanvas, type GraphCanvasHandle } from "./GraphCanvas";
-import { useGraphSimulation, type GraphSimulation } from "./useGraphSimulation";
+import { nodeAt, undirectedEdges, useGraphSimulation, type GraphSimulation } from "./useGraphSimulation";
 
 function graphOf(ids: string[], links: [string, string][]): Graph {
   const degree = new Map<string, number>();
@@ -95,6 +95,23 @@ function renderCanvas(props: CanvasProps = {}) {
   );
   const view = render(element(props));
   return { onSelect, onOpen, rerender: (next: CanvasProps) => view.rerender(element(next)) };
+}
+
+/** A 2D context that does nothing but note the alpha of every `fill`. */
+function fakeContext() {
+  const fillAlphas: number[] = [];
+  const state: Record<string | symbol, unknown> = { globalAlpha: 1 };
+  const proxy = new Proxy(state, {
+    get(target, key) {
+      if (key === "fill") return () => fillAlphas.push(target.globalAlpha as number);
+      return key in target ? target[key] : () => {};
+    },
+    set(target, key, value) {
+      target[key] = value;
+      return true;
+    },
+  });
+  return { context: proxy as unknown as CanvasRenderingContext2D, fillAlphas };
 }
 
 type FrameQueue = Map<number, FrameRequestCallback>;
@@ -260,6 +277,65 @@ describe("GraphCanvas", () => {
     expect(onTick).toHaveBeenCalledTimes(frames);
   });
 
+  it.each([
+    ["leaves the graph", { graph: graphOf(["a", "b", "c", "d"], [["a", "b"], ["a", "c"], ["b", "d"]]), pinnedId: null }],
+    ["becomes the pinned centre", { graph: FIVE, pinnedId: "e" }],
+  ])("a drag still ends when the dragged node %s mid-drag", (_, next) => {
+    const pending = queueFrames();
+    const probe = renderProbe({ graph: FIVE, reducedMotion: false });
+    drain(pending);
+    act(() => probe.simulation().drag("e", 200, -120, "start"));
+    probe.rerender({ ...next, reducedMotion: false });
+    act(() => probe.simulation().drag("e", 210, -120, "end"));
+    drain(pending);
+    expect(pending.size).toBe(0);
+  });
+
+  it("two pages linking each other get one spring, not two", () => {
+    const oneWay = graphOf(
+      ["a", "b", "c"],
+      [
+        ["a", "b"],
+        ["b", "c"],
+      ],
+    );
+    const twoWay: Graph = { ...oneWay, edges: [...oneWay.edges, { source: "b", target: "a" }] };
+    const single = renderProbe({ graph: oneWay });
+    const both = renderProbe({ graph: twoWay });
+    expect(snapshot(both.simulation().positions)).toEqual(snapshot(single.simulation().positions));
+  });
+
+  it("undirectedEdges keeps one line per linked pair and drops self-links", () => {
+    expect(
+      undirectedEdges([
+        { source: "a", target: "b" },
+        { source: "b", target: "a" },
+        { source: "a", target: "c" },
+        { source: "c", target: "c" },
+      ]),
+    ).toEqual([
+      { source: "a", target: "b" },
+      { source: "a", target: "c" },
+    ]);
+  });
+
+  it("nodeAt picks the dot under the point, not the nearest centre", () => {
+    const hub = { id: "hub", x: 0, y: 0, radius: 12 };
+    const leaf = { id: "leaf", x: 20, y: 0, radius: 4 };
+    // On the hub's rim, nearer the leaf's centre but off the leaf's dot.
+    expect(nodeAt([hub, leaf], 11, 0, 4)).toBe("hub");
+    expect(nodeAt([hub, leaf], 19, 0, 4)).toBe("leaf");
+    expect(nodeAt([hub, leaf], 0, 40, 4)).toBeNull();
+  });
+
+  it("hit finds the node under a point through the hook", () => {
+    const probe = renderProbe({ graph: FIVE });
+    const { positions, hit } = probe.simulation();
+    const target = positions.get("d")!;
+    expect(hit(target.x + 1, target.y - 1, 4)).toBe("d");
+    expect(hit(target.x + 10_000, target.y, 4)).toBeNull();
+  });
+
   describe("reduced motion on a large graph", () => {
     const CHAIN_LENGTH = 400;
     const ids = Array.from({ length: CHAIN_LENGTH }, (_, index) => `n${index}`);
@@ -349,9 +425,9 @@ describe("GraphCanvas", () => {
       drain(pending);
       const canvas = screen.getByRole("img");
       fireEvent.pointerDown(canvas, { clientX: 0, clientY: 0, button: 0, pointerId: 1 });
-      fireEvent.pointerMove(canvas, { clientX: 20, clientY: 0, button: 0, pointerId: 1 });
+      fireEvent.pointerMove(canvas, { clientX: 20, clientY: 0, button: 0, buttons: 1, pointerId: 1 });
       fireEvent.pointerDown(canvas, { clientX: 5000, clientY: 5000, button: 0, pointerId: 2 });
-      fireEvent.pointerMove(canvas, { clientX: 5010, clientY: 5000, button: 0, pointerId: 2 });
+      fireEvent.pointerMove(canvas, { clientX: 5010, clientY: 5000, button: 0, buttons: 1, pointerId: 2 });
       fireEvent.pointerUp(canvas, { clientX: 20, clientY: 0, button: 0, pointerId: 1 });
       fireEvent.pointerUp(canvas, { clientX: 5010, clientY: 5000, button: 0, pointerId: 2 });
       drain(pending);
@@ -364,10 +440,60 @@ describe("GraphCanvas", () => {
       drain(pending);
       const canvas = screen.getByRole("img");
       fireEvent.pointerDown(canvas, { clientX: 0, clientY: 0, button: 0, pointerId: 1 });
-      fireEvent.pointerMove(canvas, { clientX: 20, clientY: 0, button: 0, pointerId: 1 });
+      fireEvent.pointerMove(canvas, { clientX: 20, clientY: 0, button: 0, buttons: 1, pointerId: 1 });
       fireEvent.lostPointerCapture(canvas, { clientX: 20, clientY: 0, pointerId: 1 });
       drain(pending);
       expect(pending.size).toBe(0);
+    });
+
+    it("a background press released outside the canvas does not leave hover dead", () => {
+      stubReducedMotion(true);
+      renderCanvas({ graph: SOLO, centreId: "a" });
+      const canvas = screen.getByRole("img");
+      fireEvent.pointerDown(canvas, { clientX: 5000, clientY: 5000, button: 0, buttons: 1, pointerId: 1 });
+      // Released outside: no pointerup reaches the canvas, the next move has no button down.
+      fireEvent.pointerMove(canvas, { clientX: 0, clientY: 0, buttons: 0, pointerId: 1 });
+      expect(canvas.style.cursor).toBe("pointer");
+    });
+
+    it("a press on a dot whose pointerup was swallowed ends without a click", () => {
+      stubReducedMotion(true);
+      const view = renderCanvas({ graph: SOLO, centreId: "a" });
+      const canvas = screen.getByRole("img");
+      // macOS Ctrl-click: the context menu takes the pointerup.
+      fireEvent.pointerDown(canvas, { clientX: 0, clientY: 0, button: 0, buttons: 1, pointerId: 1, ctrlKey: true });
+      fireEvent.pointerMove(canvas, { clientX: 1, clientY: 0, buttons: 0, pointerId: 1 });
+      expect(canvas.style.cursor).toBe("pointer");
+      fireEvent.pointerUp(canvas, { clientX: 1, clientY: 0, button: 0, pointerId: 1 });
+      expect(view.onOpen).not.toHaveBeenCalled();
+      expect(view.onSelect).not.toHaveBeenCalled();
+    });
+
+    it("a drag whose pointerup was missed ends on the next buttonless move", () => {
+      const pending = queueFrames();
+      renderCanvas({ graph: graphOf(["a"], []) });
+      drain(pending);
+      const canvas = screen.getByRole("img");
+      fireEvent.pointerDown(canvas, { clientX: 0, clientY: 0, button: 0, buttons: 1, pointerId: 1 });
+      fireEvent.pointerMove(canvas, { clientX: 20, clientY: 0, buttons: 1, pointerId: 1 });
+      fireEvent.pointerMove(canvas, { clientX: 30, clientY: 0, buttons: 0, pointerId: 1 });
+      drain(pending);
+      expect(pending.size).toBe(0);
+    });
+
+    it("a hovered page that leaves the graph drops the hover", () => {
+      stubReducedMotion(true);
+      const { context, fillAlphas } = fakeContext();
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context);
+      const view = renderCanvas({ graph: SOLO, centreId: "a" });
+      const canvas = screen.getByRole("img");
+      fireEvent.pointerMove(canvas, { clientX: 0, clientY: 0, buttons: 0, pointerId: 1 });
+      expect(canvas.style.cursor).toBe("pointer");
+      fillAlphas.length = 0;
+      view.rerender({ graph: graphOf(["b", "c"], [["b", "c"]]), centreId: null });
+      expect(canvas.style.cursor).toBe("");
+      expect(fillAlphas.length).toBeGreaterThan(0);
+      expect(fillAlphas.every((alpha) => alpha === 1)).toBe(true);
     });
 
     it("Enter with a selection opens it", () => {
