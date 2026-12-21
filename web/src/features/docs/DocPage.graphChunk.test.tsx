@@ -8,11 +8,18 @@ import { SessionProvider } from "../../auth/SessionContext";
 vi.mock("../editor/KnotEditor", () => ({
   KnotEditor: () => <div data-testid="editor" />,
 }));
-// The drawer's chunk fails to load.
+// The drawer's chunk fails to load the first time, and loads after that.
+const chunk = vi.hoisted(() => ({ failuresLeft: 1 }));
 vi.mock("../graph/GraphDrawer", () => {
-  throw new Error("Failed to fetch dynamically imported module");
+  if (chunk.failuresLeft > 0) {
+    chunk.failuresLeft--;
+    throw new Error("Failed to fetch dynamically imported module");
+  }
+  return { GraphDrawer: () => <div data-testid="graph-drawer" /> };
 });
 
+import { useUi } from "../../stores/ui";
+import { copy as graphCopy } from "../graph/copy";
 import DocPage from "./DocPage";
 
 afterEach(() => {
@@ -77,5 +84,13 @@ describe("DocPage — graph drawer chunk", () => {
     expect(screen.queryByTestId("graph-drawer")).toBeNull();
     expect(screen.queryByText("Something went wrong")).toBeNull();
     expect(screen.getByTestId("open-graph")).toBeInTheDocument();
+    // The user is told, instead of the button silently doing nothing.
+    await waitFor(() =>
+      expect(useUi.getState().toasts.map((toast) => toast.text)).toContain(graphCopy.drawerLoadError),
+    );
+
+    // The next click tries the import again instead of reusing the failure.
+    fireEvent.click(screen.getByTestId("open-graph"));
+    expect(await screen.findByTestId("graph-drawer")).toBeInTheDocument();
   });
 });

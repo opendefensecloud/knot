@@ -7,11 +7,11 @@ import type { Doc } from "../../lib/validators";
 import { copy } from "./copy";
 import GraphPage from "./GraphPage";
 
-function doc(id: string, title: string): Doc {
+function doc(id: string, title: string, parentId: string | null = null): Doc {
   return {
     id,
     workspace_id: "w",
-    parent_id: null,
+    parent_id: parentId,
     title,
     sort_key: id,
     icon: null,
@@ -161,6 +161,57 @@ describe("GraphPage", () => {
     expect(screen.getByRole("img", { name: "3 pages, 2 links" })).toBeTruthy();
     fireEvent.focus(input);
     expect(screen.getAllByTestId("graph-find-option")).toHaveLength(3);
+  });
+
+  it("with orphans off the finder still shows the full path through unlinked parents", async () => {
+    stubFetch({
+      docs: [
+        doc("r", "Runbooks"),
+        doc("p", "Prod", "r"),
+        doc("s", "Staging", "r"),
+        doc("d1", "Deploy", "p"),
+        doc("d2", "Deploy", "s"),
+      ],
+      links: [["d1", "d2"]],
+    });
+    renderPage();
+    await screen.findByRole("img", { name: "5 pages, 1 link" });
+    fireEvent.click(screen.getByTestId("graph-orphans"));
+    await screen.findByRole("img", { name: "2 pages, 1 link" });
+    const input = screen.getByTestId("graph-find");
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "Deploy" } });
+    const options = screen.getAllByTestId("graph-find-option");
+    // Candidates stay limited to the pages on the canvas...
+    expect(options).toHaveLength(2);
+    // ...but their paths run through the hidden parents.
+    expect(options.map((option) => option.textContent).sort()).toEqual([
+      "DeployRunbooks / Prod",
+      "DeployRunbooks / Staging",
+    ]);
+    fireEvent.change(input, { target: { value: "Prod" } });
+    expect(screen.queryAllByTestId("graph-find-option")).toHaveLength(0);
+  });
+
+  it("announces a page picked in the finder and names its card, without moving focus", async () => {
+    stubFetch();
+    renderPage();
+    const input = await screen.findByTestId("graph-find");
+    input.focus();
+    fireEvent.change(input, { target: { value: "Alpha" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    const card = await screen.findByTestId("graph-selection");
+    expect(card).toHaveAccessibleName("Alpha");
+    expect(screen.getByTestId("graph-announcer")).toHaveTextContent("Alpha: 1 link to, 1 linked from");
+    expect(screen.getByTestId("graph-announcer")).toHaveAttribute("aria-live", "polite");
+    expect(document.activeElement).toBe(input);
+  });
+
+  it("the map has a heading and its loading message is a status", async () => {
+    stubFetch();
+    renderPage();
+    expect(screen.getByRole("status")).toHaveTextContent(copy.loading);
+    expect(await screen.findByRole("heading", { level: 1, name: copy.title })).toBeTruthy();
   });
 
   it("clears the selection when its page is hidden with the orphans", async () => {

@@ -27,6 +27,7 @@ import { MarkdownView } from "../editor/MarkdownView";
 import type { KnotEditorHandle } from "../editor/readingCaret";
 import { ExportMenu } from "../export/ExportMenu";
 import { FAVORITES_KEY } from "../favorites/useFavorites";
+import { copy as graphCopy } from "../graph/copy";
 import { CopyLinkButton } from "./CopyLinkButton";
 import { archiveErrorText, purgeConfirmText, purgeErrorText } from "./archive";
 import { ArchivedBanner } from "./ArchivedBanner";
@@ -56,7 +57,10 @@ const KnotEditor = lazy(() =>
 );
 
 // Lazy, with its route's d3: the doc page's main chunk stays free of it.
-const GraphDrawer = lazy(() => import("../graph/GraphDrawer").then((m) => ({ default: m.GraphDrawer })));
+// `lazy` keeps a failed import for good, so after a failure DocPage makes a
+// fresh one and the next click on Graph tries the download again.
+const lazyGraphDrawer = () =>
+  lazy(() => import("../graph/GraphDrawer").then((m) => ({ default: m.GraphDrawer })));
 
 export function DocTitle({
   id,
@@ -113,6 +117,7 @@ export default function DocPage() {
   }, []);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [graphOpen, setGraphOpen] = useState(false);
+  const [GraphDrawer, setGraphDrawer] = useState(lazyGraphDrawer);
   const [mdView, setMdView] = useState(false);
   // View mode by default — viewers are always read-only anyway; editors and
   // owners get a per-tab toggle (persisted in window.sessionStorage by doc id) so a
@@ -702,8 +707,16 @@ export default function DocPage() {
         <HistoryDrawer docId={id} canRestore={canEditDoc} onClose={() => setHistoryOpen(false)} />
       )}
       {graphOpen && id && !archived && !meta.is_template && (
-        // A failed chunk load drops the drawer, never the page.
-        <ErrorBoundary fallback={null} onError={() => setGraphOpen(false)}>
+        // A failed chunk load (or a crash inside) drops the drawer, never
+        // the page, says so, and lets the next click load it afresh.
+        <ErrorBoundary
+          fallback={null}
+          onError={() => {
+            setGraphOpen(false);
+            setGraphDrawer(lazyGraphDrawer);
+            notify("error", graphCopy.drawerLoadError);
+          }}
+        >
           <Suspense fallback={null}>
             <GraphDrawer docId={id} onClose={() => setGraphOpen(false)} />
           </Suspense>

@@ -92,8 +92,11 @@ export type PendingShortLink = {
 
 type PastedPageLinksState = { pendingShortLinks: PendingShortLink[] };
 
-/** The plugin, and its state: the short links the paste in the current
- *  dispatch recorded; empty from the next dispatch on. */
+/** The plugin, and its state: the short links the latest paste recorded,
+ *  waiting for the plugin view to take them (once, by identity). They
+ *  survive dispatches that change no content, which can come before the
+ *  view has taken them, and are dropped by the next dispatch that changes
+ *  the document (see the module doc). */
 export const PASTED_PAGE_LINKS_KEY = new PluginKey<PastedPageLinksState>("knotPastedPageLinksState");
 
 type PastedPageLinksStorage = { plainNext: boolean };

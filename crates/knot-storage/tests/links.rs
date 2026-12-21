@@ -147,6 +147,51 @@ async fn list_skips_archived_templates_and_hidden() {
     assert_eq!(listed, vec![(a, b)]);
 }
 
+/// The same filters at the source end: an archived page (B→A) and a
+/// template (T→A) linking a live page are left out, and so is a hidden
+/// source (H→A).
+#[tokio::test(flavor = "multi_thread")]
+async fn list_skips_archived_templates_and_hidden_sources() {
+    let mut fx = Fixture::new().await;
+    let (a, b, t, h) = (
+        fx.page("A").await,
+        fx.page("B").await,
+        fx.page("T").await,
+        fx.page("H").await,
+    );
+    for source in [b, t, h] {
+        fx.store
+            .replace_for_doc(fx.workspace_id, source, &[a])
+            .await
+            .unwrap();
+    }
+    fx.docs
+        .archive(fx.workspace_id, b, fx.user_id)
+        .await
+        .unwrap();
+    fx.docs
+        .set_template(fx.workspace_id, t, fx.user_id, true)
+        .await
+        .unwrap();
+    let listed = fx
+        .store
+        .list_for_workspace(fx.workspace_id, &[h])
+        .await
+        .unwrap();
+    assert!(listed.is_empty(), "got {listed:?}");
+
+    fx.docs
+        .restore(fx.workspace_id, b, fx.user_id)
+        .await
+        .unwrap();
+    let listed = fx
+        .store
+        .list_for_workspace(fx.workspace_id, &[h])
+        .await
+        .unwrap();
+    assert_eq!(listed, vec![(b, a)]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn purge_cascades_both_ends() {
     let mut fx = Fixture::new().await;

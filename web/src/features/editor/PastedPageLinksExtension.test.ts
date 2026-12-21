@@ -211,6 +211,16 @@ describe("pasted knot URLs", () => {
     ]);
   });
 
+  it("HTML from another ProseMirror app (a data-pm-slice fragment) converts", () => {
+    bound = mount();
+    bound.editor.view.pasteHTML(`<p data-pm-slice="1 1 []">see <a href="${URL_A}">the plan</a></p>`, pasteEvent());
+
+    expect(linkRuns(bound)).toEqual([
+      { text: "see ", href: null },
+      { text: "the plan", href: DOC_A },
+    ]);
+  });
+
   it("Markdown route via insertContent with the meta converts", () => {
     bound = mount();
     const html = markdownToHtml(`run \`npm i\`, then see [the plan](${URL_A})`);
@@ -438,6 +448,50 @@ describe("pasted knot URLs", () => {
         { text: "Plan:", href: null },
         { text: "Roadmap", href: DOC_A },
         { text: " now", href: null },
+      ]);
+    });
+
+    it("row 2: a short URL pasted over selected text links that text once resolved, text unchanged", async () => {
+      const lookup = controllableLookup();
+      bound = mount({ resolveShortCode: lookup.resolveShortCode });
+      bound.editor.commands.setContent("<p>read the plan</p>");
+      placeSelection(bound, 6, 14); // "the plan"
+      bound.editor.view.pasteText(SHORT_URL, pasteEvent());
+      expect(lookup.resolveShortCode).toHaveBeenCalledWith(CODE);
+
+      lookup.answer(CODE, A);
+      await tick();
+
+      expect(linkRuns(bound)).toEqual([
+        { text: "read ", href: null },
+        { text: "the plan", href: DOC_A },
+      ]);
+      expect(fragmentXml(bound)).toContain(DOC_A);
+    });
+
+    it("row 4: an HTML anchor whose text is the short URL converts once resolved, keeping its text", async () => {
+      const lookup = controllableLookup();
+      bound = mount({ resolveShortCode: lookup.resolveShortCode });
+      bound.editor.view.pasteHTML(`<a href="${SHORT_URL}">${SHORT_URL}</a>`, pasteEvent());
+      expect(lookup.resolveShortCode).toHaveBeenCalledWith(CODE);
+
+      lookup.answer(CODE, A);
+      await tick();
+
+      expect(linkRuns(bound)).toEqual([{ text: SHORT_URL, href: DOC_A }]);
+    });
+
+    it("row 4: an HTML anchor with other text over a short URL keeps the text once resolved", async () => {
+      const lookup = controllableLookup();
+      bound = mount({ resolveShortCode: lookup.resolveShortCode });
+      bound.editor.view.pasteHTML(`<p>see <a href="${SHORT_URL}">the plan</a></p>`, pasteEvent());
+
+      lookup.answer(CODE, A);
+      await tick();
+
+      expect(linkRuns(bound)).toEqual([
+        { text: "see ", href: null },
+        { text: "the plan", href: DOC_A },
       ]);
     });
 

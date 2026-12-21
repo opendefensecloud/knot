@@ -289,6 +289,23 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
     };
   }, [requestDraw]);
 
+  // A new centre (the drawer opened another page) comes back to the middle
+  // of the view at the current zoom: the layout pins it at graph origin, and
+  // a pan or zoom since may have moved origin anywhere.
+  const shownCentreRef = useRef(centreId);
+  useEffect(() => {
+    if (centreId === shownCentreRef.current) return;
+    shownCentreRef.current = centreId;
+    const canvas = canvasRef.current;
+    const { width, height } = sizeRef.current;
+    if (centreId === null || !canvas || !zoomRef.current || width === 0 || height === 0) return;
+    followIdRef.current = null;
+    zoomRef.current.transform(
+      select(canvas),
+      zoomIdentity.translate(width / 2, height / 2).scale(transformRef.current.k),
+    );
+  }, [centreId]);
+
   // A hovered page that leaves the graph takes its hover with it.
   useEffect(() => {
     if (hoverRef.current === null || graph.byId.has(hoverRef.current)) return;

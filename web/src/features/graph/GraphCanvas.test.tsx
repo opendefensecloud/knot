@@ -186,14 +186,6 @@ describe("GraphCanvas", () => {
     expect(snapshot(probe.simulation().positions).get("c")).toEqual({ x: 0, y: 0 });
   });
 
-  it("find returns the nearest node within radius", () => {
-    const probe = renderProbe({ graph: FIVE });
-    const { positions, find } = probe.simulation();
-    const target = positions.get("d")!;
-    expect(find(target.x + 1, target.y - 1, 5)).toBe("d");
-    expect(find(target.x + 10_000, target.y, 5)).toBeNull();
-  });
-
   it("zoomBy, fit and centreOn don't throw without a context", () => {
     const ref = createRef<GraphCanvasHandle>();
     renderCanvas({ ref });
@@ -212,7 +204,7 @@ describe("GraphCanvas", () => {
     const pending = queueFrames();
     vi.spyOn(HTMLCanvasElement.prototype, "clientWidth", "get").mockReturnValue(200);
     vi.spyOn(HTMLCanvasElement.prototype, "clientHeight", "get").mockReturnValue(100);
-    const screenOf: { x: number; y: number }[] = [];
+    const screenOf: { x: number; y: number; scale: number }[] = [];
     let transform = [1, 0, 0, 1, 0, 0];
     const context = new Proxy<Record<string | symbol, unknown>>(
       {},
@@ -224,6 +216,7 @@ describe("GraphCanvas", () => {
               screenOf.push({
                 x: transform[0]! * x + transform[4]!,
                 y: transform[3]! * y + transform[5]!,
+                scale: transform[0]!,
               });
           }
           return key in target ? target[key] : () => {};
@@ -248,6 +241,48 @@ describe("GraphCanvas", () => {
     const lastA = screenOf[screenOf.length - FIVE.nodes.length]!;
     expect(lastA.x).toBeCloseTo(100, 3);
     expect(lastA.y).toBeCloseTo(50, 3);
+  });
+
+  it.each([false, true])(
+    "a new centre comes back to the middle of the view after a pan, at the same zoom (reduced motion %s)",
+    (reducedMotion) => {
+      stubReducedMotion(reducedMotion);
+      const { pending, screenOf } = recordDots();
+      const ref = createRef<GraphCanvasHandle>();
+      const view = renderCanvas({ ref, centreId: "a" });
+      drain(pending);
+      // Look closely at another page: graph origin, where the pin sits, leaves the middle.
+      act(() => ref.current!.centreOn("d"));
+      drain(pending);
+      const zoomed = screenOf[screenOf.length - 1]!.scale;
+      expect(zoomed).toBeGreaterThan(1);
+
+      // The drawer navigates to "b": it becomes the centre.
+      view.rerender({ ref, centreId: "b" });
+      drain(pending);
+      // Node "b" is the second dot of the last full draw.
+      const lastB = screenOf[screenOf.length - FIVE.nodes.length + 1]!;
+      expect(lastB.x).toBeCloseTo(100, 3);
+      expect(lastB.y).toBeCloseTo(50, 3);
+      expect(lastB.scale).toBeCloseTo(zoomed, 6);
+    },
+  );
+
+  it("a new centre moves the whole layout with it instead of jumping across it", () => {
+    const pending = queueFrames();
+    const probe = renderProbe({ graph: FIVE, pinnedId: "a", reducedMotion: false });
+    drain(pending);
+    const before = snapshot(probe.simulation().positions);
+    const oldB = before.get("b")!;
+    expect(Math.hypot(oldB.x, oldB.y)).toBeGreaterThan(1);
+    probe.rerender({ graph: FIVE, pinnedId: "b", reducedMotion: false });
+    // The first frame after the change, before the layout reheats.
+    const after = snapshot(probe.simulation().positions);
+    expect(after.get("b")).toEqual({ x: 0, y: 0 });
+    for (const [id, { x, y }] of before) {
+      expect(after.get(id)!.x).toBeCloseTo(x - oldB.x, 6);
+      expect(after.get(id)!.y).toBeCloseTo(y - oldB.y, 6);
+    }
   });
 
   it.each([

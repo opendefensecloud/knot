@@ -45,9 +45,12 @@ type Depth = 1 | 2;
 const DEPTH_BUTTON_CLASS =
   "h-7 px-3 text-[13px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent";
 
-function Message({ children }: { children: ReactNode }) {
+function Message({ children, role }: { children: ReactNode; role?: "status" }) {
   return (
-    <div className="flex flex-col items-center justify-center gap-3 p-6 text-center text-sm text-fg-muted">
+    <div
+      role={role}
+      className="flex flex-col items-center justify-center gap-3 p-6 text-center text-sm text-fg-muted"
+    >
       {children}
     </div>
   );
@@ -203,7 +206,7 @@ export function GraphDrawer({
       </Message>
     );
   } else if (status === "loading" || !graph || !local) {
-    body = <Message>{copy.loading}</Message>;
+    body = <Message role="status">{copy.loading}</Message>;
   } else {
     body = (
       <>

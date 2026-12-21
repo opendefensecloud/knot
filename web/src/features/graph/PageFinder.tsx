@@ -1,17 +1,21 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type Ref } from "react";
 
-import { pageLinkCandidates } from "../editor/pageLinkCandidates";
+import { PAGE_LINK_LIMIT, pageLinkCandidates } from "../editor/pageLinkCandidates";
 import type { Graph } from "./buildGraph";
 import { copy } from "./copy";
 
 /** A combobox over the graph's page titles, ranked as the `[[` picker ranks
- *  them. Same ARIA pattern as the member picker. */
+ *  them. Same ARIA pattern as the member picker. Offers the pages of `graph`
+ *  (what the canvas shows); builds their ancestor paths from `allPages`, so a
+ *  hidden parent (Orphans off) still shows in the path. */
 export function PageFinder({
   graph,
+  allPages,
   onPick,
   inputRef,
 }: {
   graph: Graph;
+  allPages: Graph;
   onPick: (id: string) => void;
   inputRef?: Ref<HTMLInputElement>;
 }) {
@@ -21,10 +25,13 @@ export function PageFinder({
   const [highlightIndex, setHighlightIndex] = useState(0);
 
   const pages = useMemo(
-    () => graph.nodes.map((node) => ({ id: node.id, title: node.title, parent_id: node.parentId })),
-    [graph],
+    () => allPages.nodes.map((node) => ({ id: node.id, title: node.title, parent_id: node.parentId })),
+    [allPages],
   );
-  const candidates = useMemo(() => pageLinkCandidates(pages, query, null), [pages, query]);
+  const candidates = useMemo(
+    () => pageLinkCandidates(pages, query, null, PAGE_LINK_LIMIT, (page) => graph.byId.has(page.id)),
+    [pages, query, graph],
+  );
   const activeIndex = Math.max(0, Math.min(highlightIndex, candidates.length - 1));
   const listShown = open && candidates.length > 0;
 

@@ -19,6 +19,7 @@ import { GraphDrawer } from "./GraphDrawer";
 vi.mock("./GraphCanvas", () => ({
   GraphCanvas: (props: {
     graph: { nodes: { id: string }[] };
+    centreId?: string | null;
     selectedId: string | null;
     onSelect: (id: string | null) => void;
     onOpen: (id: string, newTab: boolean) => void;
@@ -28,6 +29,7 @@ vi.mock("./GraphCanvas", () => ({
       role="img"
       aria-label={props.ariaLabel}
       data-testid="canvas"
+      data-centre={props.centreId ?? ""}
       data-selected={props.selectedId ?? ""}
     >
       {props.graph.nodes.map((node) => (
@@ -188,6 +190,13 @@ describe("GraphDrawer", () => {
     fireEvent.keyDown(close, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it("its loading message is a status", async () => {
+    stubFetch();
+    renderDrawer();
+    expect(screen.getByRole("status")).toHaveTextContent(copy.loading);
+    await screen.findByTestId("canvas");
   });
 
   it("closes on the close button and the backdrop, not on a click inside", async () => {
@@ -371,7 +380,7 @@ describe("GraphDrawer", () => {
     expect(screen.getByTestId("location")).toHaveTextContent("/doc/c");
   });
 
-  it("recentres on the new page, keeps the depth, and keeps focus in the drawer", async () => {
+  it("shows the new page's neighbourhood, keeps the depth, and keeps focus in the drawer (centring: GraphCanvas.test)", async () => {
     stubFetch();
     const client = newClient();
     function Host({ docId }: { docId: string }) {
@@ -397,6 +406,8 @@ describe("GraphDrawer", () => {
         "3 pages, 2 links",
       ),
     );
+    // The canvas is told the new centre; GraphCanvas.test checks the view follows it.
+    expect(screen.getByTestId("canvas")).toHaveAttribute("data-centre", "e");
     expect(screen.getByTestId("graph-depth-2")).toHaveAttribute(
       "aria-pressed",
       "true",

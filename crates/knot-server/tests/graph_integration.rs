@@ -330,6 +330,60 @@ async fn page_created_after_the_snapshot_is_checked_again() {
     assert_eq!(body, json!({"links": []}));
 }
 
+/// As above with the new restricted page at the source end (S→P): pass 2
+/// must check both ends, not only the target.
+#[tokio::test(flavor = "multi_thread")]
+async fn page_created_after_the_snapshot_is_checked_again_at_the_source_end() {
+    let world = world().await;
+    let bob = world.member("bob@graph.test", "Bob", "viewer").await;
+    let r = world.create_doc(&world.owner, "R", None).await;
+    let p = world.create_doc(&world.owner, "P", None).await;
+    world.restrict(&world.owner, &r).await;
+    assert!(world.graph(&bob).await.is_empty());
+
+    let s = world.create_doc(&world.owner, "S", Some(&r)).await;
+    world.link(&world.owner, &s, &[&p]).await;
+
+    let (status, body) = world.send(&bob, "GET", "/api/graph", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.to_string().contains(&s), "S leaked to bob: {body}");
+    assert_eq!(body, json!({"links": []}));
+}
+
+/// Archived and template pages at the source end (B→A, T→A) are left out
+/// too, and an archived source comes back when it is restored.
+#[tokio::test(flavor = "multi_thread")]
+async fn archived_and_template_sources_are_left_out() {
+    let world = world().await;
+    let a = world.create_doc(&world.owner, "A", None).await;
+    let b = world.create_doc(&world.owner, "B", None).await;
+    let t = world.create_doc(&world.owner, "T", None).await;
+    world.link(&world.owner, &b, &[&a]).await;
+    world.link(&world.owner, &t, &[&a]).await;
+    assert_eq!(
+        world.graph(&world.owner).await,
+        BTreeSet::from([pair(&b, &a), pair(&t, &a)])
+    );
+    let (status, body) = world
+        .send(
+            &world.owner,
+            "POST",
+            &format!("/api/docs/{t}/template"),
+            Some(json!({"is_template": true})),
+        )
+        .await;
+    assert!(status.is_success(), "template: {status} {body}");
+    let (status, body) = world
+        .send(&world.owner, "DELETE", &format!("/api/docs/{b}"), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "archive: {body}");
+
+    let (status, body) = world.send(&world.owner, "GET", "/api/graph", None).await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"links": []}));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn archived_and_template_pages_are_left_out() {
     let world = world().await;

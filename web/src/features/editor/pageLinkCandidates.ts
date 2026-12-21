@@ -34,16 +34,20 @@ function ancestorPath(page: PageLinkPage, byId: ReadonlyMap<string, PageLinkPage
   return path;
 }
 
+/** `offered` limits which of `pages` may be candidates; all of `pages`
+ *  still count for the ancestor paths (the graph finder offers only the
+ *  pages on its canvas, but paths run through hidden parents too). */
 export function pageLinkCandidates(
   pages: readonly PageLinkPage[],
   query: string,
   currentDocId: string | null,
   limit: number = PAGE_LINK_LIMIT,
+  offered: (page: PageLinkPage) => boolean = () => true,
 ): PageLinkCandidate[] {
   const q = query.trim().toLowerCase();
   const byId = new Map(pages.map((p) => [p.id, p]));
   return pages
-    .filter((p) => p.id !== currentDocId)
+    .filter((p) => p.id !== currentDocId && offered(p))
     .map((p) => ({ page: p, title: shownTitle(p.title) }))
     .map((c) => ({ ...c, at: c.title.toLowerCase().indexOf(q) }))
     .filter((c) => c.at >= 0)

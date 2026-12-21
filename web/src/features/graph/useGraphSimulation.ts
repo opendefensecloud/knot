@@ -20,8 +20,6 @@ type SimLink = SimulationLinkDatum<SimNode>;
 export type GraphSimulation = {
   /** Graph coordinates by node id; updated in place as the layout moves. */
   positions: ReadonlyMap<string, { x: number; y: number }>;
-  /** The node nearest to (x, y) within `radius`, in graph coordinates. */
-  find: (x: number, y: number, radius: number) => string | null;
   /** The node whose dot covers (x, y), give or take `slack`; see `nodeAt`. */
   hit: (x: number, y: number, slack: number) => string | null;
   /** Move a node by hand: it stays pinned where it is dropped. */
@@ -221,6 +219,20 @@ export function useGraphSimulation(
       }
       pinnedRef.current = pinnedId;
       const pin = pinnedId !== null ? positions.get(pinnedId) : undefined;
+      if (pin && pinChanged && !firstLayout) {
+        // Move the whole layout so the new pin is at the origin: the pages
+        // around it keep their places relative to it instead of the pin
+        // jumping across the layout. Dragged dots stay where they were
+        // dropped relative to the rest.
+        const shiftX = pin.x;
+        const shiftY = pin.y;
+        for (const node of positions.values()) {
+          node.x -= shiftX;
+          node.y -= shiftY;
+          if (node.fx != null) node.fx -= shiftX;
+          if (node.fy != null) node.fy -= shiftY;
+        }
+      }
       if (pin) {
         pin.fx = 0;
         pin.fy = 0;
@@ -269,7 +281,6 @@ export function useGraphSimulation(
   return useMemo<GraphSimulation>(
     () => ({
       positions,
-      find: (x, y, radius) => simulationRef.current?.find(x, y, radius)?.id ?? null,
       hit: (x, y, slack) => nodeAt(positions.values(), x, y, slack),
       isSettled: () => {
         const simulation = simulationRef.current;

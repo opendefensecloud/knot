@@ -28,7 +28,13 @@ export const copy = {
   pageNoLinks: "This page has no links yet.",
   untitled: "Untitled",
   close: "Close",
+  drawerLoadError: "Couldn't open the graph. Try again, or reload the page.",
 } as const;
+
+/** What the map announces for a selected page: "Runbooks: 3 links to, 2 linked from". */
+export function selectionSummary(title: string, linksTo: number, linkedFrom: number): string {
+  return `${title}: ${linksTo} ${linksTo === 1 ? "link" : "links"} to, ${linkedFrom} linked from`;
+}
 
 /** The canvas's accessible name: "1 page, 1 link", "2 pages, 3 links". */
 export function graphSummary(pageCount: number, linkCount: number): string {

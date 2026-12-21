@@ -3,8 +3,8 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNod
 import { useNavigate, useSearchParams } from "react-router-dom";
 
 import { useViewport } from "../../hooks/useViewport";
-import { treeEdges, type Graph, type GraphEdge } from "./buildGraph";
-import { copy, graphSummary } from "./copy";
+import { linkLists, treeEdges, type Graph, type GraphEdge } from "./buildGraph";
+import { copy, graphSummary, selectionSummary } from "./copy";
 import { GraphCanvas, type GraphCanvasHandle } from "./GraphCanvas";
 import { sectionColours } from "./graphDraw";
 import { LinkLists, PageAnchor } from "./LinkLists";
@@ -68,9 +68,12 @@ function Switch({
   );
 }
 
-function Centred({ children }: { children: ReactNode }) {
+function Centred({ children, role }: { children: ReactNode; role?: "status" }) {
   return (
-    <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center text-sm text-fg-muted">
+    <div
+      role={role}
+      className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center text-sm text-fg-muted"
+    >
       {children}
     </div>
   );
@@ -118,6 +121,14 @@ function GraphMap({ graph }: { graph: Graph }) {
   const shownSelectedId = selectedId !== null && visible.byId.has(selectedId) ? selectedId : null;
   if (selectedId !== null && shownSelectedId === null) setSelectedId(null);
   const selectedNode = shownSelectedId === null ? null : (visible.byId.get(shownSelectedId) ?? null);
+  const selectedTitle = selectedNode === null ? "" : selectedNode.title.trim() === "" ? copy.untitled : selectedNode.title;
+  // Read out by the polite live region: keyboard and screen-reader users get
+  // the pick confirmed without focus leaving the finder.
+  const announcement = useMemo(() => {
+    if (selectedNode === null) return "";
+    const { linksTo, linkedFrom } = linkLists(visible, selectedNode.id);
+    return selectionSummary(selectedTitle, linksTo.length, linkedFrom.length);
+  }, [selectedNode, selectedTitle, visible]);
 
   const openPage = useCallback(
     (id: string, newTab: boolean) => {
@@ -149,6 +160,10 @@ function GraphMap({ graph }: { graph: Graph }) {
 
   return (
     <div className="absolute inset-0">
+      <h1 className="sr-only">{copy.title}</h1>
+      <span role="status" aria-live="polite" className="sr-only" data-testid="graph-announcer">
+        {announcement}
+      </span>
       {graph.nodes.length === 0 ? (
         <Centred>
           <p data-testid="graph-empty" className="m-0">
@@ -191,7 +206,7 @@ function GraphMap({ graph }: { graph: Graph }) {
             data-testid="graph-controls"
             className={`absolute ${mobile ? "left-14" : "left-3"} right-3 top-3 z-10 flex w-fit ${mobile ? "max-w-[calc(100%-4.25rem)]" : "max-w-[calc(100%-1.5rem)]"} flex-wrap items-center gap-x-4 gap-y-2 rounded-md border border-border bg-surface p-2 shadow`}
           >
-            <PageFinder graph={visible} onPick={pickFromFinder} inputRef={finderInputRef} />
+            <PageFinder graph={visible} allPages={graph} onPick={pickFromFinder} inputRef={finderInputRef} />
             <Switch label={copy.orphans} checked={showOrphans} onChange={setShowOrphans} testId="graph-orphans" buttonRef={orphansSwitchRef} />
             <Switch label={copy.tree} checked={showTree} onChange={setShowTree} testId="graph-tree" />
             <div className="flex items-center gap-1">
@@ -228,6 +243,7 @@ function GraphMap({ graph }: { graph: Graph }) {
             <aside
               ref={watchCardFocus}
               data-testid="graph-selection"
+              aria-label={selectedTitle}
               className="absolute bottom-3 right-3 z-10 max-h-[50%] w-64 max-w-[calc(100%-1.5rem)] overflow-y-auto rounded-md border border-border bg-surface p-3 shadow"
             >
               <PageAnchor
@@ -264,6 +280,6 @@ export default function GraphPage() {
       </Centred>
     );
   }
-  if (status === "loading" || !graph) return <Centred>{copy.loading}</Centred>;
+  if (status === "loading" || !graph) return <Centred role="status">{copy.loading}</Centred>;
   return <GraphMap graph={graph} />;
 }
