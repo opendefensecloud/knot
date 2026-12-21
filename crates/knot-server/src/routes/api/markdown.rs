@@ -25,6 +25,7 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use knot_crdt::{Engine, YrsEngine};
@@ -466,8 +467,10 @@ async fn render_and_index(
     Ok(text)
 }
 
-/// Write the page's outgoing page links, read from its Markdown `markdown`,
-/// its render at `seq`. Returns false only when the write failed (logged):
+/// Write the page's outgoing page links, read from its Markdown `markdown`
+/// (its `knot://doc` links, page addresses and short links, see
+/// `page_link_targets`), its render at `seq`. Returns false only when a
+/// lookup (the page's, or its short links') or the write failed (logged):
 /// a write skipped because a later refresh had already written the links,
 /// or because the page is gone, is true, and so is having no link store.
 async fn index_links(state: &AppState, doc_id: Uuid, markdown: &str, seq: IndexSeq) -> bool {
@@ -485,7 +488,13 @@ async fn index_links(state: &AppState, doc_id: Uuid, markdown: &str, seq: IndexS
             return false;
         }
     };
-    let targets = knot_markdown::links::doc_link_targets(markdown);
+    let targets = match page_link_targets(state, markdown).await {
+        Ok(targets) => targets,
+        Err(e) => {
+            tracing::warn!(error=?e, %doc_id, "link reindex: short link lookup failed");
+            return false;
+        }
+    };
     match links
         .replace_for_doc(workspace_id, doc_id, &targets, seq)
         .await
@@ -499,6 +508,48 @@ async fn index_links(state: &AppState, doc_id: Uuid, markdown: &str, seq: IndexS
             false
         }
     }
+}
+
+/// The pages `markdown` links to: its `knot://doc` links, then `/doc/<uuid>`
+/// addresses (any host or none), then the pages of this instance's short
+/// links (`<base_url origin>/<code>`), looked up in one query. Deduped,
+/// first appearance first. Err when the lookup fails.
+///
+/// Pages of other workspaces or instances are left in: the link write keeps
+/// only live pages of the source's workspace.
+async fn page_link_targets(
+    state: &AppState,
+    markdown: &str,
+) -> Result<Vec<Uuid>, knot_storage::ShortLinkStoreError> {
+    let mut targets = knot_markdown::links::doc_link_targets(markdown);
+    let instance_links =
+        knot_markdown::links::instance_page_link_targets(markdown, &state.base_url);
+    targets.extend(instance_links.page_ids);
+    let short_codes: Vec<String> = instance_links
+        .short_codes
+        .into_iter()
+        .filter(|candidate| knot_storage::is_short_code(candidate))
+        .collect();
+    if let Some(short_links) = state.short_links.as_deref()
+        && !short_codes.is_empty()
+    {
+        // `resolve_many` returns its rows in no particular order: put them
+        // back in the order the codes appear.
+        let page_by_code: HashMap<String, Uuid> = short_links
+            .resolve_many(&short_codes)
+            .await?
+            .into_iter()
+            .map(|short_link| (short_link.code, short_link.doc_id))
+            .collect();
+        targets.extend(
+            short_codes
+                .iter()
+                .filter_map(|code| page_by_code.get(code).copied()),
+        );
+    }
+    let mut seen = HashSet::new();
+    targets.retain(|target| seen.insert(*target));
+    Ok(targets)
 }
 
 /// Counts and logs an index write (`index`: `"links"` or `"tasks"`) that a

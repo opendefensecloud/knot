@@ -282,6 +282,13 @@
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='11' width='18' height='11' rx='2'/%3E%3Cpath d='M7 11V7a5 5 0 0 1 10 0v4'/%3E%3C/svg%3E") center / contain no-repeat;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='11' width='18' height='11' rx='2'/%3E%3Cpath d='M7 11V7a5 5 0 0 1 10 0v4'/%3E%3C/svg%3E") center / contain no-repeat;
 }
+/* The address of a link pasted before page links existed, shown as its
+   page's title by InternalLinkExtension (a `.knot-page-title` widget in
+   front of it). The stored text is still the address, and browsers move
+   the caret over it as one step. */
+.ProseMirror .knot-page-url-hidden {
+  display: none;
+}
 /* @-mentions ride on the link mark too (href `knot://user/<uuid>`).
    Style them like Notion/Linear: a colored pill, no underline. */
 .ProseMirror .knot-mention {

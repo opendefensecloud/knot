@@ -235,6 +235,15 @@ impl World {
         assert_eq!(status, StatusCode::OK, "restrict {doc}: {body}");
     }
 
+    /// `doc`'s short link, created on first use: its full URL.
+    async fn short_link(&self, who: &Session, doc: &str) -> String {
+        let (status, body) = self
+            .send(who, "POST", &format!("/api/docs/{doc}/short-link"), None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "short link of {doc}: {body}");
+        body["url"].as_str().unwrap().to_string()
+    }
+
     async fn graph(&self, who: &Session) -> BTreeSet<(String, String)> {
         let (status, body) = self.send(who, "GET", "/api/graph", None).await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -435,4 +444,69 @@ async fn subtree_key_sees_only_its_subtree() {
 
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(pairs(&body), BTreeSet::from([pair(&x, &x1)]));
+}
+
+/// Links to this instance's pages written as web addresses count: a
+/// `/doc/<uuid>` address on any host or none, and a short link on the
+/// instance's own origin. A short code on another origin and a share URL
+/// don't.
+#[tokio::test(flavor = "multi_thread")]
+async fn page_addresses_and_short_links_count_as_links() {
+    let world = world().await;
+    let source_page = world.create_doc(&world.owner, "Source", None).await;
+    let address_target = world.create_doc(&world.owner, "Address", None).await;
+    let host_less_target = world.create_doc(&world.owner, "Host-less", None).await;
+    let short_link_target = world.create_doc(&world.owner, "Short", None).await;
+    let foreign_short_link_target = world.create_doc(&world.owner, "Foreign", None).await;
+    let short_url = world.short_link(&world.owner, &short_link_target).await;
+    let foreign_short_url = world
+        .short_link(&world.owner, &foreign_short_link_target)
+        .await;
+    let foreign_code = foreign_short_url.rsplit('/').next().unwrap();
+    let markdown = [
+        format!(
+            "[https://old.example/doc/{address_target}](https://old.example/doc/{address_target})"
+        ),
+        format!("[see](/doc/{host_less_target}#part)"),
+        format!("[{short_url}]({short_url})"),
+        format!("[e](https://elsewhere.example/{foreign_code})"),
+        "[share](http://localhost:3000/p/sometoken)".to_string(),
+    ]
+    .join("\n\n");
+    world
+        .write_markdown(&world.owner, &source_page, markdown)
+        .await;
+
+    let got = world.graph(&world.owner).await;
+
+    assert_eq!(
+        got,
+        BTreeSet::from([
+            pair(&source_page, &address_target),
+            pair(&source_page, &host_less_target),
+            pair(&source_page, &short_link_target),
+        ])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_address_to_a_restricted_page_is_hidden_from_who_cannot_read_it() {
+    let world = world().await;
+    let bob = world.member("bob@graph.test", "Bob", "viewer").await;
+    let source_page = world.create_doc(&world.owner, "Source", None).await;
+    let restricted_page = world.create_doc(&world.owner, "Restricted", None).await;
+    world
+        .write_markdown(
+            &world.owner,
+            &source_page,
+            format!("[x](https://knot.example/doc/{restricted_page})"),
+        )
+        .await;
+    world.restrict(&world.owner, &restricted_page).await;
+
+    assert!(world.graph(&bob).await.is_empty());
+    assert_eq!(
+        world.graph(&world.owner).await,
+        BTreeSet::from([pair(&source_page, &restricted_page)])
+    );
 }

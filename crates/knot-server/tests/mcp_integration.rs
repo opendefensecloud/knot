@@ -258,6 +258,34 @@ async fn speaks_the_protocol() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn tells_agents_how_to_link_pages() {
+    let f = fixture().await;
+    let key = f.key(ALL_SCOPES, None).await;
+    let link_form = "[Title](knot://doc/<id>)";
+
+    let initialized = f
+        .rpc(
+            &key,
+            "initialize",
+            json!({ "protocolVersion": "2025-11-25" }),
+        )
+        .await;
+    let instructions = initialized["result"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains(link_form), "{instructions}");
+
+    let listed = f.rpc(&key, "tools/list", json!({})).await;
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    for tool_name in ["create_page", "append_to_page"] {
+        let tool = tools.iter().find(|t| t["name"] == tool_name).unwrap();
+        let description = tool["description"].as_str().unwrap();
+        assert!(
+            description.contains(link_form),
+            "{tool_name}: {description}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn only_an_api_key_connects() {
     let f = fixture().await;
     let key = f.key(&["read"], None).await;

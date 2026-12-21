@@ -46,6 +46,45 @@ describe("createPastedPageLinksOptions", () => {
     expect(options.getPageTitle(PAGE_A)).toBe("Roadmap");
   });
 
+  it("getPageTitle reads each listed page once while the lists are unchanged", () => {
+    // The editor asks for a title per bare page address on every
+    // keystroke; scanning the whole list each time would cost
+    // addresses x pages per transaction.
+    const queryClient = new QueryClient();
+    let idReads = 0;
+    const listedPages = Array.from({ length: 50 }, (_, index) => {
+      const entry = { title: `Page ${index}` } as { id: string; title: string };
+      const id = index === 0 ? PAGE_A : `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+      Object.defineProperty(entry, "id", {
+        enumerable: true,
+        get: () => {
+          idReads += 1;
+          return id;
+        },
+      });
+      return entry;
+    });
+    queryClient.setQueryData(["docs"], { ok: listedPages });
+    const options = createPastedPageLinksOptions(queryClient, "https://knot.example");
+
+    for (let lookup = 0; lookup < 20; lookup += 1) {
+      expect(options.getPageTitle(PAGE_A)).toBe("Page 0");
+      expect(options.getPageTitle(UNKNOWN)).toBeNull();
+    }
+    expect(idReads).toBeLessThanOrEqual(listedPages.length);
+
+    queryClient.setQueryData(["docs"], { ok: [{ id: PAGE_A, title: "Renamed" }] });
+    expect(options.getPageTitle(PAGE_A)).toBe("Renamed");
+  });
+
+  it("getPageTitle prefers the doc list over the templates and the archive", () => {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(["docs"], { ok: [{ id: PAGE_A, title: "Live" }] });
+    queryClient.setQueryData(["archive"], { ok: [{ id: PAGE_A, title: "Archived" }] });
+    const options = createPastedPageLinksOptions(queryClient, "https://knot.example");
+    expect(options.getPageTitle(PAGE_A)).toBe("Live");
+  });
+
   it("resolveShortCode answers the page id", async () => {
     const resolveSpy = vi.spyOn(shortLinksApi, "resolve").mockResolvedValue({ ok: { doc_id: PAGE_A } });
     const options = createPastedPageLinksOptions(new QueryClient(), "https://knot.example");

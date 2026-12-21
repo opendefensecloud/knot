@@ -31,10 +31,20 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 - The graph fills in over the minutes after the upgrade, while existing
   pages are re-indexed in the background: about 3 minutes per 1,000
   pages. Until a page has been re-indexed, its links are missing from the
-  graph.
-- Links to knot pages pasted before the upgrade stay ordinary links and
-  don't count in the graph. Linking the page again with `[[`, or pasting
-  the link again, makes it a page link.
+  graph. From 0.14.0 this is one pass. An instance built from `main` after
+  the page graph landed re-indexes every page once more, which adds the
+  links written as addresses.
+- Links to knot pages written as web addresses count in the graph too:
+  links pasted before the upgrade, links copied out of DOCX or ODT
+  exports, and links agents wrote. That covers `/doc/…` addresses, under
+  any host name, and short links under the instance's base URL (`baseUrl`
+  in the Helm chart, `KNOT_BASE_URL`). Short links count only when
+  `baseUrl` is set: without it (the chart's default), Copy link produces
+  host-less short links such as `/aB3cdE2`, which don't count; link those
+  pages again with `[[`. The editor shows a `/doc/…` address on the host
+  you are using as a page link, with the page's title in place of the
+  address when the link's text is the address itself. The page's content
+  doesn't change. Short links keep looking like ordinary links.
 - Markdown exports and imports over HTTP (`GET` and `POST
   /api/docs/{id}/markdown`, which MCP `read_page` and `append_to_page`
   use, and workspace import) now finish their re-indexing in the
@@ -70,7 +80,7 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
   Nothing has to be marked for re-indexing. Upgrading again creates
   `doc_index_seqs` empty, so the background pass re-indexes every page
   once, as on the first upgrade. 0.14.0 keeps serving the cached Markdown
-  this release wrote: renderer version 3 writes the same Markdown as
+  this release wrote: renderer version 4 writes the same Markdown as
   0.14.0's version 2 and only adds the link index. The `DROP`s lock
   `documents` and `workspaces` (`ACCESS EXCLUSIVE`, which dropping the
   tables' foreign keys needs) until the `COMMIT`. All page loads and page
@@ -92,6 +102,16 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
   counts in the graph. A link pasted on its own takes the page's title as
   its text. Plain paste (Ctrl+Shift+V, Cmd+Shift+V on a Mac) and pasting
   into code keep it an ordinary link.
+- A link to a `/doc/…` address on the host you are using, such as one
+  pasted before page links existed, shows as a page link in the editor
+  and opens the page in the same tab. When the link's text is the address
+  itself, the page's title shows in its place, or "Restricted page" when
+  you can't open it. The page's content doesn't change.
+- Agents connected over MCP are told to link pages as
+  `[Title](knot://doc/<id>)`, with the id from `search` or `list_pages`,
+  rather than by the page's web address: the page link `[[` makes, which
+  public shares and exports handle as a link to a page. `docs/mcp.md`
+  suggests the same line for your own agent instructions.
 
 ### Fixed
 - While a proxy or sign-in page answers in knot's place, opening a short

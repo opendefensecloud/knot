@@ -26,8 +26,9 @@ use knot_server::{AppState, router_with_state};
 use knot_storage::{
     AssignedTask, DocTask, DocTaskInput, IndexKind, IndexSeq, IndexWrite, LinkStore,
     LinkStoreError, MarkdownCacheEntry, MarkdownCacheError, MarkdownCacheStore, PgLinkStore,
-    PgMarkdownCache, PgSnapshotStore, PgTaskStore, PgUpdatesStore, SnapshotStore, TaskStore,
-    TaskStoreError, TaskWrite, UpdateSource, UpdatesStore, WorkspaceRole,
+    PgMarkdownCache, PgShortLinkStore, PgSnapshotStore, PgTaskStore, PgUpdatesStore, ShortLink,
+    ShortLinkStore, ShortLinkStoreError, SnapshotStore, TaskStore, TaskStoreError, TaskWrite,
+    UpdateSource, UpdatesStore, WorkspaceRole,
 };
 use serde_json::json;
 use sqlx::PgPool;
@@ -333,8 +334,7 @@ impl Harness {
     fn flaky_tasks(&mut self) -> Arc<FlakyTasks> {
         let tasks = Arc::new(FlakyTasks {
             inner: PgTaskStore::new(self.pool().clone()),
-            to_fail: AtomicUsize::new(0),
-            failed: AtomicUsize::new(0),
+            fail: FailNext::default(),
         });
         self.state.tasks = Some(tasks.clone());
         tasks
@@ -345,11 +345,22 @@ impl Harness {
     fn flaky_links(&mut self) -> Arc<FlakyLinks> {
         let links = Arc::new(FlakyLinks {
             inner: PgLinkStore::new(self.pool().clone()),
-            to_fail: AtomicUsize::new(0),
-            failed: AtomicUsize::new(0),
+            fail: FailNext::default(),
         });
         self.state.links = Some(links.clone());
         links
+    }
+
+    /// Replaces the short-link store with one whose lookups of many codes
+    /// can be made to fail. Call before [`Self::start_sweep`], which copies
+    /// the state.
+    fn flaky_short_links(&mut self) -> Arc<FlakyShortLinks> {
+        let short_links = Arc::new(FlakyShortLinks {
+            inner: PgShortLinkStore::new(self.pool().clone()),
+            fail: FailNext::default(),
+        });
+        self.state.short_links = Some(short_links.clone());
+        short_links
     }
 
     /// Replaces the link store with one that holds the next link write
@@ -657,34 +668,68 @@ impl Harness {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
+
+    /// Waits until `failed()` is 1 and `doc`'s cache row is at `STALE`, as
+    /// after a refresh that wrote the render and then failed an index step.
+    /// Panics after `DEADLINE` with the cache row and `failed()`.
+    async fn wait_until_marked_stale(&self, doc: Uuid, failed: impl Fn() -> usize) {
+        let deadline = tokio::time::Instant::now() + DEADLINE;
+        while !(failed() == 1
+            && matches!(self.cache_row(doc).await, Some((version, _, _)) if version == STALE))
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the page is not stale again: {:?}, {} failed calls",
+                self.cache_row(doc).await,
+                failed()
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+}
+
+/// A fake store's switch for failing its next calls, as when the database
+/// drops out. Shared by `FlakyTasks`, `FlakyLinks` and `FlakyShortLinks`.
+#[derive(Default)]
+struct FailNext {
+    to_fail: AtomicUsize,
+    failed: AtomicUsize,
+}
+
+impl FailNext {
+    /// Fail the next `n` calls.
+    fn fail_next(&self, n: usize) {
+        self.to_fail.store(n, Ordering::SeqCst);
+    }
+
+    /// The calls that failed so far.
+    fn failed(&self) -> usize {
+        self.failed.load(Ordering::SeqCst)
+    }
+
+    /// Whether this call fails: true while failures are left, counting it.
+    fn take(&self) -> bool {
+        let fails = self
+            .to_fail
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok();
+        if fails {
+            self.failed.fetch_add(1, Ordering::SeqCst);
+        }
+        fails
+    }
 }
 
 /// The task store, except that its next writes fail when told to, as when
 /// the database drops out between a page's cache write and its task write.
 struct FlakyTasks {
     inner: PgTaskStore,
-    to_fail: AtomicUsize,
-    failed: AtomicUsize,
+    fail: FailNext,
 }
 
 impl FlakyTasks {
-    /// Fail the next `n` writes.
-    fn fail_next(&self, n: usize) {
-        self.to_fail.store(n, Ordering::SeqCst);
-    }
-
-    /// The writes that failed so far.
-    fn failed(&self) -> usize {
-        self.failed.load(Ordering::SeqCst)
-    }
-
     fn write(&self) -> Result<(), TaskStoreError> {
-        if self
-            .to_fail
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-            .is_ok()
-        {
-            self.failed.fetch_add(1, Ordering::SeqCst);
+        if self.fail.take() {
             return Err(TaskStoreError::Sqlx(sqlx::Error::PoolTimedOut));
         }
         Ok(())
@@ -740,20 +785,7 @@ impl TaskStore for FlakyTasks {
 /// The link store, except that its next writes fail when told to.
 struct FlakyLinks {
     inner: PgLinkStore,
-    to_fail: AtomicUsize,
-    failed: AtomicUsize,
-}
-
-impl FlakyLinks {
-    /// Fail the next `n` writes.
-    fn fail_next(&self, n: usize) {
-        self.to_fail.store(n, Ordering::SeqCst);
-    }
-
-    /// The writes that failed so far.
-    fn failed(&self) -> usize {
-        self.failed.load(Ordering::SeqCst)
-    }
+    fail: FailNext,
 }
 
 #[async_trait::async_trait]
@@ -765,12 +797,7 @@ impl LinkStore for FlakyLinks {
         targets: &[Uuid],
         seq: IndexSeq,
     ) -> Result<IndexWrite, LinkStoreError> {
-        if self
-            .to_fail
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-            .is_ok()
-        {
-            self.failed.fetch_add(1, Ordering::SeqCst);
+        if self.fail.take() {
             return Err(LinkStoreError::Sqlx(sqlx::Error::PoolTimedOut));
         }
         self.inner
@@ -784,6 +811,39 @@ impl LinkStore for FlakyLinks {
         hidden: &[Uuid],
     ) -> Result<Vec<(Uuid, Uuid)>, LinkStoreError> {
         self.inner.list_for_workspace(workspace_id, hidden).await
+    }
+}
+
+/// The short-link store, except that its next `resolve_many` calls fail
+/// when told to, as when the database drops out during a link reindex.
+struct FlakyShortLinks {
+    inner: PgShortLinkStore,
+    fail: FailNext,
+}
+
+#[async_trait::async_trait]
+impl ShortLinkStore for FlakyShortLinks {
+    async fn get_or_create(
+        &self,
+        doc_id: Uuid,
+        created_by: Uuid,
+    ) -> Result<ShortLink, ShortLinkStoreError> {
+        self.inner.get_or_create(doc_id, created_by).await
+    }
+
+    async fn find_for_doc(&self, doc_id: Uuid) -> Result<Option<ShortLink>, ShortLinkStoreError> {
+        self.inner.find_for_doc(doc_id).await
+    }
+
+    async fn resolve(&self, code: &str) -> Result<Option<ShortLink>, ShortLinkStoreError> {
+        self.inner.resolve(code).await
+    }
+
+    async fn resolve_many(&self, codes: &[String]) -> Result<Vec<ShortLink>, ShortLinkStoreError> {
+        if self.fail.take() {
+            return Err(ShortLinkStoreError::Sqlx(sqlx::Error::PoolTimedOut));
+        }
+        self.inner.resolve_many(codes).await
     }
 }
 
@@ -1338,23 +1398,12 @@ async fn sweep_heals_a_template_read_before_its_turn() {
 async fn sweep_leaves_a_page_stale_when_its_task_write_fails() {
     let mut h = Harness::new().await;
     let tasks = h.flaky_tasks();
-    tasks.fail_next(1);
+    tasks.fail.fail_next(1);
     let doc = h.page("a", "- [ ] one\n").await;
 
     h.start_sweep();
     // The refresh writes the render, then fails to write the task rows.
-    let deadline = tokio::time::Instant::now() + DEADLINE;
-    while !(tasks.failed() == 1
-        && matches!(h.cache_row(doc).await, Some((version, _, _)) if version == STALE))
-    {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the page is not stale again: {:?}, {} failed writes",
-            h.cache_row(doc).await,
-            tasks.failed()
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    h.wait_until_marked_stale(doc, || tasks.fail.failed()).await;
 
     // The render stays, and the next pass's query finds the page again.
     assert_eq!(h.cache_row(doc).await.unwrap().1, "- [ ] one\n");
@@ -1370,12 +1419,12 @@ async fn sweep_retries_a_page_whose_edit_reindex_failed() {
     let doc = h.page("a", "- [ ] one\n").await;
 
     // An edit's refresh writes the render, then fails to write the tasks.
-    tasks.fail_next(1);
+    tasks.fail.fail_next(1);
     let md = refresh_markdown_and_index(&h.state, doc, None)
         .await
         .unwrap();
     assert_eq!(md, "- [ ] one\n");
-    assert_eq!(tasks.failed(), 1);
+    assert_eq!(tasks.fail.failed(), 1);
     assert!(h.tasks(doc).await.is_empty());
     assert_eq!(h.cache_row(doc).await.unwrap().0, STALE);
 
@@ -1615,7 +1664,7 @@ async fn sweep_reindexes_a_page_whose_indexes_are_behind_its_cache() {
 async fn sweep_leaves_a_page_stale_when_its_link_write_fails() {
     let mut h = Harness::new().await;
     let links = h.flaky_links();
-    links.fail_next(1);
+    links.fail.fail_next(1);
     let target = h.empty_page("a").await;
     // The target is current, so the sweep leaves it alone and the failing
     // write is the source's.
@@ -1626,18 +1675,8 @@ async fn sweep_leaves_a_page_stale_when_its_link_write_fails() {
 
     h.start_sweep();
     // The refresh writes the render, then fails to write the links.
-    let deadline = tokio::time::Instant::now() + DEADLINE;
-    while !(links.failed() == 1
-        && matches!(h.cache_row(source).await, Some((version, _, _)) if version == STALE))
-    {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the page is not stale again: {:?}, {} failed writes",
-            h.cache_row(source).await,
-            links.failed()
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    h.wait_until_marked_stale(source, || links.fail.failed())
+        .await;
     assert!(h.links().await.is_empty());
 
     // The next pass's query finds the page again, and a refresh that
@@ -1649,6 +1688,127 @@ async fn sweep_leaves_a_page_stale_when_its_link_write_fails() {
         .unwrap();
     assert_eq!(h.cache_row(source).await.unwrap().0, RENDERER_VERSION);
     assert_eq!(h.links().await, [(source, target)]);
+}
+
+/// A page indexed by renderer version 3 has its `knot://doc` links only. Its
+/// version alone makes it stale, and the sweep's refresh adds the links its
+/// page addresses and short links make.
+#[tokio::test(flavor = "multi_thread")]
+async fn sweep_adds_address_links_to_pages_indexed_by_the_previous_version() {
+    let mut h = Harness::new().await;
+    let address_target = h.empty_page("a").await;
+    let short_link_target = h.empty_page("b").await;
+    let code = PgShortLinkStore::new(h.pool().clone())
+        .get_or_create(short_link_target, h.user)
+        .await
+        .unwrap()
+        .code;
+    let markdown = format!(
+        "[https://old.example/doc/{address_target}](https://old.example/doc/{address_target})\n\n\
+         [http://localhost:3000/{code}](http://localhost:3000/{code})\n"
+    );
+    let source_page = h.page("c", &markdown).await;
+    h.seed_cache(source_page, RENDERER_VERSION - 1, &markdown)
+        .await;
+    h.seed_index_seq(source_page, h.latest_seq(source_page).await)
+        .await;
+
+    h.start_sweep();
+    // Not `wait_until_indexed`: the seeded guard row already holds the
+    // latest seq.
+    let mut expected_links = vec![
+        (source_page, address_target),
+        (source_page, short_link_target),
+    ];
+    expected_links.sort();
+    h.wait_until_links(&expected_links).await;
+
+    assert_eq!(h.cache_row(source_page).await.unwrap().0, RENDERER_VERSION);
+    let stale = h.stale_ids().await;
+    assert!(
+        !stale.contains(&source_page),
+        "still swept on every pass: {stale:?}"
+    );
+}
+
+/// A short-link lookup that fails during a refresh must not leave the page
+/// current with its short links missing: nothing is written and the page is
+/// stale again, so the sweep retries it. The page also holds a `knot://doc`
+/// link and an address link, which need no lookup, and an earlier refresh
+/// indexed its short link: a partial write would replace that edge with the
+/// other two.
+#[tokio::test(flavor = "multi_thread")]
+async fn sweep_leaves_a_page_stale_when_its_short_link_lookup_fails() {
+    let mut h = Harness::new().await;
+    let short_links = h.flaky_short_links();
+    short_links.fail.fail_next(1);
+    let doc_link_target = h.empty_page("a").await;
+    let address_target = h.empty_page("b").await;
+    let short_link_target = h.empty_page("c").await;
+    // The targets are current, so the sweep leaves them alone and the
+    // failing lookup is the source's.
+    for target in [doc_link_target, address_target, short_link_target] {
+        h.seed_cache(target, RENDERER_VERSION, "").await;
+        let target_seq = h.latest_seq(target).await;
+        h.seed_index_seq(target, target_seq).await;
+    }
+    let code = PgShortLinkStore::new(h.pool().clone())
+        .get_or_create(short_link_target, h.user)
+        .await
+        .unwrap()
+        .code;
+    let source_page = h.empty_page("d").await;
+    let earlier_seq = h.latest_seq(source_page).await;
+    let earlier_write = PgLinkStore::new(h.pool().clone())
+        .replace_for_doc(
+            h.ws,
+            source_page,
+            &[short_link_target],
+            IndexSeq::from_update_seq(earlier_seq),
+        )
+        .await
+        .unwrap();
+    assert_eq!(earlier_write, IndexWrite::Written);
+    h.fill(
+        source_page,
+        &format!(
+            "[d](knot://doc/{doc_link_target})\n\n\
+             [a](http://localhost:3000/doc/{address_target})\n\n\
+             [s](http://localhost:3000/{code})\n"
+        ),
+    )
+    .await;
+
+    h.start_sweep();
+    // The refresh writes the render, then fails to look up the short link.
+    h.wait_until_marked_stale(source_page, || short_links.fail.failed())
+        .await;
+    assert_eq!(
+        h.links().await,
+        [(source_page, short_link_target)],
+        "the failed refresh wrote some of the page's links"
+    );
+    assert_eq!(
+        h.index_seq(source_page, IndexKind::Links).await,
+        Some(earlier_seq),
+        "the failed refresh claimed the link index"
+    );
+
+    // The next pass's query finds the page again, and a refresh that
+    // succeeds writes the links and marks it current.
+    let stale = h.stale_ids().await;
+    assert_eq!(stale, [source_page]);
+    refresh_markdown_and_index(&h.state, source_page, None)
+        .await
+        .unwrap();
+    assert_eq!(h.cache_row(source_page).await.unwrap().0, RENDERER_VERSION);
+    let mut expected_links = vec![
+        (source_page, doc_link_target),
+        (source_page, address_target),
+        (source_page, short_link_target),
+    ];
+    expected_links.sort();
+    assert_eq!(h.links().await, expected_links);
 }
 
 /// A page deleted after its render was written and before its indexes are

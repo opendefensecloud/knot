@@ -668,6 +668,18 @@ mod tests {
         assert!(html.contains("https://example.com/cat.png"));
     }
 
+    #[test]
+    fn render_markdown_leaves_https_page_addresses_alone() {
+        let page_id = Uuid::new_v4();
+        let html = render(&format!("[p](https://knot.example/doc/{page_id})\n"));
+        assert!(
+            html.contains(&format!("href=\"https://knot.example/doc/{page_id}\"")),
+            "{html}"
+        );
+        assert!(!html.contains("href=\"#\""), "{html}");
+        assert!(!html.contains("/p/"), "{html}");
+    }
+
     fn render(md: &str) -> String {
         render_markdown("T", md, "tok", &HashMap::new())
     }

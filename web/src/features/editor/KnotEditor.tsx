@@ -563,6 +563,8 @@ function EditorBody({
 
   // Push the readable pages into the doc-link decorations. Guarded like the
   // highlight effect above: the outgoing editor may already be destroyed.
+  // The redecoration also rereads the titles bare page addresses show
+  // (`getPageTitle`): a rename refetches the lists, which gives a new set.
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
     setReadableDocIds(editor, readableDocIds);

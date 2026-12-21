@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { parseKnotUrl } from "./knotUrl";
+import { instancePageLink, parseKnotUrl } from "./knotUrl";
 
 const ORIGIN = "http://localhost:3000";
 const ID = "0b8f2c1e-7a4d-4e1f-9c3b-5d6e7f8a9b0c";
+const ID_UPPER = ID.toUpperCase();
 
 describe("parseKnotUrl", () => {
   it.each([
@@ -55,5 +56,28 @@ describe("parseKnotUrl", () => {
     `mailto:someone@localhost`,
   ])("rejects %s", (url) => {
     expect(parseKnotUrl(url, ORIGIN)).toBeNull();
+  });
+});
+
+describe("instancePageLink", () => {
+  it("instancePageLink reads same-origin and host-less page addresses", () => {
+    expect(instancePageLink(`${ORIGIN}/doc/${ID_UPPER}/permissions?x=1#h`, ORIGIN)).toEqual({
+      id: ID,
+      path: `/doc/${ID}/permissions?x=1#h`,
+    });
+    expect(instancePageLink(`/doc/${ID}`, ORIGIN)).toEqual({ id: ID, path: `/doc/${ID}` });
+  });
+
+  it.each([
+    `https://other.example/doc/${ID}`,
+    `//localhost:3000/doc/${ID}`,
+    `doc/${ID}`,
+    `${ORIGIN}/aB3cdE2`,
+    `${ORIGIN}/docs/${ID}`,
+    `knot://doc/${ID}`,
+    "javascript:alert(1)",
+    "",
+  ])("instancePageLink rejects everything else: %s", (href) => {
+    expect(instancePageLink(href, ORIGIN)).toBeNull();
   });
 });

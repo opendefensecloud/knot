@@ -11,6 +11,7 @@ yrs.workspace = true
 thiserror.workspace = true
 pulldown-cmark.workspace = true
 uuid.workspace = true
+url.workspace = true
 chrono.workspace = true
 tracing.workspace = true
 unicode-normalization = "0.1"
