@@ -6,6 +6,8 @@
 
 PR #144 listed three known follow-ups. This document settles all three. Each ships as its own PR.
 
+> **Refinements made during implementation (section 1).** The design above was kept as approved, with these changes: the guard row has one nullable column per index (`links_seq`, `tasks_seq`) instead of a single `indexed_at_seq`; HTTP refreshes are capped (8 at a time) and time out after 120 s; a page gone mid-refresh counts as success; the compatibility check reports every live page as stale when the guard table is missing.
+
 ## 1. Stale link and task rows after overlapping refreshes
 
 ### What goes wrong
@@ -30,23 +32,25 @@ That overlap causes three failures:
 
 ### Design
 
-- **New table `doc_index_seqs`**: `doc_id uuid PRIMARY KEY REFERENCES documents ON DELETE CASCADE`, `indexed_at_seq bigint NOT NULL`.
+- **New table `doc_index_seqs`**: `doc_id uuid PRIMARY KEY REFERENCES documents ON DELETE CASCADE`, `links_seq bigint`, `tasks_seq bigint` (both nullable; NULL means that index was never written under the guard).
   - It holds derived data: truncating it loses only the protection, never data.
   - The migration header follows the `knot_lock_tables` convention, because migrations run while old pods serve.
 - **Each index write takes the page's guard first**, in its own transaction:
   1. `SELECT 1 FROM documents WHERE id = $1 FOR KEY SHARE` (reuse `DOC_KEY_SHARE_SQL`, `updates_store.rs`), so the page row comes first, following the rule in `migrations/20261107120001_history_heads.sql` and `crates/knot-history/src/store.rs`. This removes the purge deadlock for the *source* page.
    - A purge of a link's *target* can still deadlock with a refresh. That is out of scope: purge already retries on deadlock (`retry_on_deadlock`, `doc_store.rs`), and a refresh that hits it marks the page stale, which the sweep heals.
-  2. `INSERT INTO doc_index_seqs … ON CONFLICT (doc_id) DO UPDATE SET indexed_at_seq = EXCLUDED.indexed_at_seq WHERE doc_index_seqs.indexed_at_seq <= EXCLUDED.indexed_at_seq`.
+  2. `INSERT INTO doc_index_seqs … ON CONFLICT (doc_id) DO UPDATE SET <own column> = EXCLUDED.<own column> WHERE coalesce(doc_index_seqs.<own column>, -1) <= EXCLUDED.<own column>`, where `<own column>` is `links_seq` for a link write and `tasks_seq` for a task write.
   3. If no row was affected, a newer refresh has already written, so skip the write and report `Skipped`. This is not an error and does not call `mark_stale`.
   4. Otherwise, do the existing delete and insert in the same transaction.
 
   `<=`, not `<`, matches `put_rendered`, so a renderer-version re-render at the same seq still rewrites the indexes. Because the guard row stays locked until commit, a second writer waits, then re-checks against the committed value. That closes both the order race and the overlap.
 - **`LinkStore::replace_for_doc` and the task writes** take the refresh's seq. A newtype (`IndexSeq`) stops a revision or board sequence from being passed by mistake.
-  - Links and tasks share the guard row, so the two writes of one refresh run one after the other. That is acceptable.
+  - Links and tasks share the guard *row*, so the two writes of one refresh run one after the other (the row lock serializes every index writer of a page), but each write claims its own column. A single shared value would let a refresh killed between its link write and its task write leave `doc_tasks` behind with nothing for the sweep to see.
   - Pages created by import or from a template (`index_copied_tasks`) use seq 0. These are always new pages.
-- **Skipped writes are counted** by a counter or debug log, so a guard that blocks writes all the time would be visible.
+- **Skipped writes are counted** by `knot_index_writes_skipped_total{index=links|tasks}`, so a guard that blocks writes all the time would be visible.
 - **HTTP refreshes run in a spawned task**, as the worker's `refresh_caught` already does, so cancelling the request cannot cut the work off between the cache write and the index writes.
-- **The sweep also picks pages whose indexes are behind the cache.** Besides `renderer_version < current`, `stale_ids` selects live pages that have no `doc_index_seqs` row, or whose `indexed_at_seq < rendered_at_seq`. This covers a refresh killed between the cache write and the index writes (for example by a process kill during a rolling deploy), which the spawned task cannot prevent.
+  - The detached refreshes are capped: at most `MAX_DETACHED_REFRESHES` (8) run at a time, a permit is taken in the request context before spawning (a request that times out while waiting spawns nothing), and each refresh has a `DETACHED_REFRESH_TIMEOUT` (120 s). Work cut off by the timeout is healed by the sweep.
+  - A page that is gone (purged) while its refresh is in flight counts as success: no `mark_stale`.
+- **The sweep also picks pages whose indexes are behind the cache.** Besides `renderer_version < current`, `stale_ids` selects live pages that have no `doc_index_seqs` row, or whose `links_seq` or `tasks_seq` is NULL or below `rendered_at_seq`. This covers a refresh killed between the cache write and the index writes (for example by a process kill during a rolling deploy), which the spawned task cannot prevent.
   - It also repairs rows the race already damaged in released versions. The new table starts empty, so the first sweep after the upgrade re-indexes every page once, with no `RENDERER_VERSION` bump needed for this section.
 - **Left alone:** two snapshots at the *same* seq can differ, because the room exports edits still being persisted. The next `on_applied` refresh corrects this.
 

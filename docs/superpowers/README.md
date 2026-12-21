@@ -37,6 +37,7 @@ This directory is knot's planning log. Every non-trivial change lands as a **pla
 | — | 2026-11-13 | Page audit log with export recording ([spec](specs/2026-11-13-doc-audit-page-design.md)) | [plans/2026-11-13-doc-audit-page.md](plans/2026-11-13-doc-audit-page.md) | [2026-11-13-doc-audit-page-outcome.md](research/2026-11-13-doc-audit-page-outcome.md) |
 | — | 2026-11-14 | Favorite pages in the sidebar ([spec](specs/2026-11-14-favorites-design.md)) | [plans/2026-11-14-favorites.md](plans/2026-11-14-favorites.md) | [2026-11-14-favorites-outcome.md](research/2026-11-14-favorites-outcome.md) |
 | — | 2026-12-20 | Page graph and pasted page links ([spec](specs/2026-12-20-page-graph-design.md)) | [plans/2026-12-20-page-graph.md](plans/2026-12-20-page-graph.md) | [2026-12-20-page-graph-outcome.md](research/2026-12-20-page-graph-outcome.md) |
+| — | 2026-12-21 | Graph index race fix (section 1 of the page-graph follow-ups; [spec](specs/2026-12-21-page-graph-followups-design.md)) | [plans/2026-12-21-graph-index-race.md](plans/2026-12-21-graph-index-race.md) | [2026-12-21-graph-index-race-outcome.md](research/2026-12-21-graph-index-race-outcome.md) |
 
 > Plan numbers reflect execution order, not always file date. Plans 1–4 predate the plan-driven workflow and don't have outcome docs.
 

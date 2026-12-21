@@ -9,7 +9,7 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 ## [Unreleased]
 
 ### Upgrading
-- Upgrade from 0.14.0. One database migration runs on upgrade:
+- Upgrade from 0.14.0. Two database migrations run on upgrade.
   `20261220120000_doc_links` creates the empty `doc_links` table, the
   index of links between pages that the graph reads. Its foreign keys
   need a `SHARE ROW EXCLUSIVE` lock on `documents` and `workspaces`,
@@ -22,6 +22,12 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
   3 minutes plus your rollout time. 0.14.0 pods that restart after it
   commits crash-loop until new pods replace them, since they don't start
   on a database with a migration they don't know.
+  `20261221120000_doc_index_seqs` creates the empty `doc_index_seqs`
+  table, which records per page the seqs of the last link and task index
+  writes. Its foreign key takes a `SHARE ROW EXCLUSIVE` lock on
+  `documents` only, through `knot_lock_tables`, like `doc_links`. The
+  background re-indexing below also fills this table; it is the same
+  single pass, not a second one.
 - The graph fills in over the minutes after the upgrade, while existing
   pages are re-indexed in the background: about 3 minutes per 1,000
   pages. Until a page has been re-indexed, its links are missing from the
@@ -37,8 +43,9 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
   SET LOCAL lock_timeout = '5s';
   SELECT set_config('knot.renderer_version', '2', true);
   UPDATE doc_markdown_cache SET renderer_version = 2 WHERE renderer_version > 2;
+  DROP TABLE doc_index_seqs;
   DROP TABLE doc_links;
-  DELETE FROM _sqlx_migrations WHERE version = 20261220120000;
+  DELETE FROM _sqlx_migrations WHERE version IN (20261220120000, 20261221120000);
   COMMIT;
   ```
 
@@ -47,9 +54,9 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
   never re-indexes the pages nobody edited in between, so their links stay
   missing from the graph until each page is edited. The `UPDATE` rewrites
   every page's cached Markdown (a few seconds per 1,000 pages) while page
-  loads and edits go on. The `DROP` comes last because it
-  locks `documents` and `workspaces` (`ACCESS EXCLUSIVE`, as dropping the
-  table's foreign keys needs) until the `COMMIT`: all page loads and page
+  loads and edits go on. The `DROP`s come last because they
+  lock `documents` and `workspaces` (`ACCESS EXCLUSIVE`, as dropping the
+  tables' foreign keys needs) until the `COMMIT`: all page loads and page
   writes pause while it waits for that lock and for the moment it holds
   it. It waits at most 5 s; if it fails with `canceling statement due to
   lock timeout`, nothing was changed: run it again once the long
@@ -75,6 +82,13 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
   without saying why. knot now says it couldn't open the link and to try
   again, or that it couldn't get a link. The same happens when the
   connection drops, where opening a short link used to stay at "Opening…".
+- Removed links no longer come back in the graph, and removed or
+  reassigned tasks no longer come back on `/tasks` or notify their
+  assignee again, when two refreshes of a page overlap. This happened with
+  several replicas, or when an agent read a page while someone edited it.
+  A page whose Markdown export request was cancelled midway still gets its
+  links and tasks indexed. After the upgrade, every page is re-indexed once
+  in the background, which also repairs rows this left behind.
 
 ## [0.14.0] - 2026-12-20
 
