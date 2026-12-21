@@ -17,10 +17,10 @@ use knot_markdown::RENDERER_VERSION;
 use knot_server::AppState;
 use knot_server::routes::api::markdown::{export_markdown_only, refresh_markdown_and_index};
 use knot_storage::{
-    AssignedTask, DocTask, DocTaskInput, IndexSeq, IndexWrite, LinkStore, LinkStoreError,
-    MarkdownCacheEntry, MarkdownCacheError, MarkdownCacheStore, PgLinkStore, PgMarkdownCache,
-    PgSnapshotStore, PgTaskStore, PgUpdatesStore, SnapshotStore, TaskStore, TaskStoreError,
-    TaskWrite, UpdatesStore, WorkspaceRole,
+    AssignedTask, DocTask, DocTaskInput, IndexKind, IndexSeq, IndexWrite, LinkStore,
+    LinkStoreError, MarkdownCacheEntry, MarkdownCacheError, MarkdownCacheStore, PgLinkStore,
+    PgMarkdownCache, PgSnapshotStore, PgTaskStore, PgUpdatesStore, SnapshotStore, TaskStore,
+    TaskStoreError, TaskWrite, UpdatesStore, WorkspaceRole,
 };
 use sqlx::PgPool;
 use tokio::sync::mpsc;
@@ -188,11 +188,13 @@ impl Harness {
         .unwrap();
     }
 
-    /// A guard row at `seq`, as a refresh that indexed `doc` at `seq` leaves.
+    /// A guard row at `seq` for both indexes, as a refresh that indexed
+    /// `doc`'s links and tasks at `seq` leaves.
     async fn seed_index_seq(&self, doc: Uuid, seq: i64) {
         sqlx::query(
-            "INSERT INTO doc_index_seqs (doc_id, indexed_at_seq) VALUES ($1, $2)
-             ON CONFLICT (doc_id) DO UPDATE SET indexed_at_seq = EXCLUDED.indexed_at_seq",
+            "INSERT INTO doc_index_seqs (doc_id, links_seq, tasks_seq) VALUES ($1, $2, $2)
+             ON CONFLICT (doc_id) DO UPDATE
+                 SET links_seq = EXCLUDED.links_seq, tasks_seq = EXCLUDED.tasks_seq",
         )
         .bind(doc)
         .bind(seq)
@@ -201,11 +203,47 @@ impl Harness {
         .unwrap();
     }
 
-    /// The seq `doc`'s guard row holds, if it has one.
-    async fn index_seq(&self, doc: Uuid) -> Option<i64> {
-        sqlx::query_scalar("SELECT indexed_at_seq FROM doc_index_seqs WHERE doc_id = $1")
-            .bind(doc)
-            .fetch_optional(self.pool())
+    /// The seq `doc`'s guard row holds for `index`, if the row exists and
+    /// that index was written under the guard.
+    async fn index_seq(&self, doc: Uuid, index: IndexKind) -> Option<i64> {
+        sqlx::query_scalar::<_, Option<i64>>(sqlx::AssertSqlSafe(format!(
+            "SELECT {} FROM doc_index_seqs WHERE doc_id = $1",
+            index.column()
+        )))
+        .bind(doc)
+        .fetch_optional(self.pool())
+        .await
+        .unwrap()
+        .flatten()
+    }
+
+    /// Waits until both of `doc`'s guard columns hold `seq`: its links and
+    /// its tasks are written. They are written after the cache row, each in
+    /// a transaction of its own, so a current cache row or the links alone
+    /// don't mean the tasks are written yet.
+    async fn wait_until_indexed(&self, doc: Uuid, seq: i64) {
+        let deadline = tokio::time::Instant::now() + DEADLINE;
+        loop {
+            let links_seq = self.index_seq(doc, IndexKind::Links).await;
+            let tasks_seq = self.index_seq(doc, IndexKind::Tasks).await;
+            if links_seq == Some(seq) && tasks_seq == Some(seq) {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{doc} is not indexed at {seq}: links at {links_seq:?}, tasks at {tasks_seq:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// The live pages the sweep's next pass would refresh.
+    async fn stale_ids(&self) -> Vec<Uuid> {
+        self.state
+            .markdown_cache
+            .as_ref()
+            .unwrap()
+            .stale_ids(RENDERER_VERSION, None, 10)
             .await
             .unwrap()
     }
@@ -1053,14 +1091,7 @@ async fn sweep_leaves_a_page_stale_when_its_task_write_fails() {
     // The render stays, and the next pass's query finds the page again.
     assert_eq!(h.cache_row(doc).await.unwrap().1, "- [ ] one\n");
     assert!(h.tasks(doc).await.is_empty());
-    let stale = h
-        .state
-        .markdown_cache
-        .as_ref()
-        .unwrap()
-        .stale_ids(RENDERER_VERSION, None, 10)
-        .await
-        .unwrap();
+    let stale = h.stale_ids().await;
     assert_eq!(stale, [doc]);
 }
 
@@ -1282,7 +1313,10 @@ async fn sweep_fills_links_for_pages_rendered_by_an_older_version() {
     let source = h.page("b", &format!("[t](knot://doc/{target})\n")).await;
 
     h.start_sweep();
-    h.wait_until_rendered(&[source]).await;
+    // The links are written after the cache row, in a transaction of their
+    // own: a current cache row doesn't mean they are there yet.
+    h.wait_until_indexed(source, h.latest_seq(source).await)
+        .await;
 
     assert_eq!(h.links().await, [(source, target)]);
 }
@@ -1301,25 +1335,11 @@ async fn sweep_reindexes_a_page_whose_indexes_are_behind_its_cache() {
     h.seed_cache(source, RENDERER_VERSION, &markdown).await;
 
     h.start_sweep();
-    let deadline = tokio::time::Instant::now() + DEADLINE;
-    while h.links().await != [(source, target)] {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the links are not filled: {:?}",
-            h.links().await
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    h.wait_until_indexed(source, h.latest_seq(source).await)
+        .await;
 
-    assert_eq!(h.index_seq(source).await, Some(h.latest_seq(source).await));
-    let stale = h
-        .state
-        .markdown_cache
-        .as_ref()
-        .unwrap()
-        .stale_ids(RENDERER_VERSION, None, 10)
-        .await
-        .unwrap();
+    assert_eq!(h.links().await, [(source, target)]);
+    let stale = h.stale_ids().await;
     assert!(stale.is_empty(), "still swept on every pass: {stale:?}");
 }
 
@@ -1354,14 +1374,7 @@ async fn sweep_leaves_a_page_stale_when_its_link_write_fails() {
 
     // The next pass's query finds the page again, and a refresh that
     // succeeds writes the links and marks it current.
-    let stale = h
-        .state
-        .markdown_cache
-        .as_ref()
-        .unwrap()
-        .stale_ids(RENDERER_VERSION, None, 10)
-        .await
-        .unwrap();
+    let stale = h.stale_ids().await;
     assert_eq!(stale, [source]);
     refresh_markdown_and_index(&h.state, source, None)
         .await
@@ -1389,4 +1402,36 @@ async fn a_page_deleted_mid_refresh_is_not_marked_stale() {
     assert_eq!(cache.marked_stale(), 0);
     assert!(h.links().await.is_empty());
     assert!(h.tasks(doc).await.is_empty());
+}
+
+/// A refresh cut off after its link write and before its task write (a
+/// shutdown cancels the refreshes in flight) leaves the page's tasks behind
+/// its render: the sweep picks the page until a refresh writes them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_killed_between_its_link_and_task_writes_leaves_the_page_stale() {
+    let h = Harness::new().await;
+    let markdown = "no tasks any more\n";
+    let doc = h.page("a", markdown).await;
+    // A task an earlier refresh indexed, which the page no longer has.
+    h.seed_tasks(doc, &[(0, "removed", false)]).await;
+    // The killed refresh wrote the render at the page's seq, then its links.
+    h.seed_cache(doc, RENDERER_VERSION, markdown).await;
+    let rendered_seq = h.latest_seq(doc).await;
+    let links_written = PgLinkStore::new(h.pool().clone())
+        .replace_for_doc(h.ws, doc, &[], IndexSeq::from_update_seq(rendered_seq))
+        .await
+        .unwrap();
+    assert_eq!(links_written, IndexWrite::Written);
+    assert_eq!(h.index_seq(doc, IndexKind::Tasks).await, Some(0));
+
+    assert_eq!(h.stale_ids().await, [doc]);
+
+    refresh_markdown_and_index(&h.state, doc, None)
+        .await
+        .unwrap();
+    assert!(h.tasks(doc).await.is_empty());
+    assert_eq!(h.index_seq(doc, IndexKind::Links).await, Some(rendered_seq));
+    assert_eq!(h.index_seq(doc, IndexKind::Tasks).await, Some(rendered_seq));
+    let stale = h.stale_ids().await;
+    assert!(stale.is_empty(), "still swept on every pass: {stale:?}");
 }

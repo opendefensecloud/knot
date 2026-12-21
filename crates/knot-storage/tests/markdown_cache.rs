@@ -1,6 +1,6 @@
 use knot_storage::{
-    DocStore, MarkdownCacheStore, PgDocStore, PgMarkdownCache, PgUserStore, PgWorkspaceStore,
-    UserStore, WorkspaceRole, WorkspaceStore,
+    DocStore, IndexKind, MarkdownCacheStore, PgDocStore, PgMarkdownCache, PgUserStore,
+    PgWorkspaceStore, UserStore, WorkspaceRole, WorkspaceStore,
 };
 async fn setup() -> (PgMarkdownCache, uuid::Uuid) {
     let pool = knot_test_support::fresh_db().await.pool;
@@ -103,10 +103,18 @@ impl Pages {
     /// Gives the page a guard row at `seq`, as a refresh that indexed its
     /// links and tasks at `seq` leaves.
     async fn indexed(&self, doc: uuid::Uuid, seq: i64) {
-        sqlx::query(
-            "INSERT INTO doc_index_seqs (doc_id, indexed_at_seq) VALUES ($1, $2)
-             ON CONFLICT (doc_id) DO UPDATE SET indexed_at_seq = EXCLUDED.indexed_at_seq",
-        )
+        self.index_written(doc, IndexKind::Links, seq).await;
+        self.index_written(doc, IndexKind::Tasks, seq).await;
+    }
+
+    /// Sets the guard column of `index` only, as a write of that index at
+    /// `seq` leaves it.
+    async fn index_written(&self, doc: uuid::Uuid, index: IndexKind, seq: i64) {
+        let column = index.column();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO doc_index_seqs (doc_id, {column}) VALUES ($1, $2)
+             ON CONFLICT (doc_id) DO UPDATE SET {column} = EXCLUDED.{column}"
+        )))
         .bind(doc)
         .bind(seq)
         .execute(&self.pool)
@@ -240,9 +248,9 @@ async fn mark_stale_makes_a_current_row_stale_again() {
     assert!(p.cache.get(unrendered).await.unwrap().is_none());
 }
 
-/// A page is stale when its links and tasks were indexed at a seq below its
-/// render's, or never: a page refreshed by 0.14.0, or one whose refresh died
-/// after its cache write.
+/// A page is stale when its links or its tasks were indexed at a seq below
+/// its render's, or never: a page refreshed by 0.14.0, or one whose refresh
+/// died after its cache write, or between its link write and its task write.
 #[tokio::test(flavor = "multi_thread")]
 async fn stale_ids_takes_pages_whose_indexes_are_missing_or_behind() {
     let p = Pages::new().await;
@@ -251,15 +259,42 @@ async fn stale_ids_takes_pages_whose_indexes_are_missing_or_behind() {
     let equal = p.page("c").await;
     let ahead = p.page("d").await;
     let archived = p.page("e").await;
-    for doc in [missing, behind, equal, ahead, archived] {
+    let links_behind = p.page("f").await;
+    let tasks_behind = p.page("g").await;
+    let tasks_never = p.page("h").await;
+    let links_never = p.page("i").await;
+    for doc in [
+        missing,
+        behind,
+        equal,
+        ahead,
+        archived,
+        links_behind,
+        tasks_behind,
+        tasks_never,
+        links_never,
+    ] {
         assert!(p.cache.put_rendered(doc, 4, "x", 2).await.unwrap());
     }
     p.indexed(behind, 3).await;
     p.indexed(equal, 4).await;
     p.indexed(ahead, 5).await;
+    p.index_written(links_behind, IndexKind::Links, 3).await;
+    p.index_written(links_behind, IndexKind::Tasks, 4).await;
+    p.index_written(tasks_behind, IndexKind::Links, 4).await;
+    p.index_written(tasks_behind, IndexKind::Tasks, 3).await;
+    p.index_written(tasks_never, IndexKind::Links, 4).await;
+    p.index_written(links_never, IndexKind::Tasks, 4).await;
     p.docs.archive(p.ws, archived, p.user).await.unwrap();
 
-    let mut expected = vec![missing, behind];
+    let mut expected = vec![
+        missing,
+        behind,
+        links_behind,
+        tasks_behind,
+        tasks_never,
+        links_never,
+    ];
     expected.sort();
     assert_eq!(p.cache.stale_ids(2, None, 10).await.unwrap(), expected);
 }

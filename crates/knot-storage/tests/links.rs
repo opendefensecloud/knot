@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use knot_storage::{
-    DocStore, IndexSeq, IndexWrite, LinkStore, PgDocStore, PgLinkStore, PgUserStore,
+    DocStore, IndexKind, IndexSeq, IndexWrite, LinkStore, PgDocStore, PgLinkStore, PgUserStore,
     PgWorkspaceStore, UserStore, WorkspaceRole, WorkspaceStore, sort_key_between,
 };
 use knot_test_support::locks::wait_for_lock_waits;
@@ -67,13 +67,18 @@ impl Fixture {
             .unwrap()
     }
 
-    /// The seq `doc`'s guard row holds, if it has one.
-    async fn index_seq(&self, doc: Uuid) -> Option<i64> {
-        sqlx::query_scalar("SELECT indexed_at_seq FROM doc_index_seqs WHERE doc_id = $1")
-            .bind(doc)
-            .fetch_optional(&self.pool)
-            .await
-            .unwrap()
+    /// The seq `doc`'s guard row holds for `index`, if the row exists and
+    /// that index was written under the guard.
+    async fn index_seq(&self, doc: Uuid, index: IndexKind) -> Option<i64> {
+        sqlx::query_scalar::<_, Option<i64>>(sqlx::AssertSqlSafe(format!(
+            "SELECT {} FROM doc_index_seqs WHERE doc_id = $1",
+            index.column()
+        )))
+        .bind(doc)
+        .fetch_optional(&self.pool)
+        .await
+        .unwrap()
+        .flatten()
     }
 }
 
@@ -275,7 +280,7 @@ async fn an_older_link_write_after_a_newer_one_is_skipped() {
         .unwrap();
     assert_eq!(older, IndexWrite::Skipped);
     assert_eq!(fx.links().await, vec![(a, b)]);
-    assert_eq!(fx.index_seq(a).await, Some(6));
+    assert_eq!(fx.index_seq(a, IndexKind::Links).await, Some(6));
 }
 
 /// A re-render at the same seq (a renderer upgrade) rewrites the links.
@@ -351,7 +356,7 @@ async fn overlapping_link_writes_leave_exactly_the_newer_set() {
         "got {older:?}"
     );
     assert_eq!(fx.links().await, vec![(a, c)]);
-    assert_eq!(fx.index_seq(a).await, Some(6));
+    assert_eq!(fx.index_seq(a, IndexKind::Links).await, Some(6));
 }
 
 /// An index write takes A's page row before its guard row, as a purge
@@ -412,7 +417,7 @@ async fn a_purge_waits_for_an_index_write_instead_of_deadlocking() {
             .await
             .unwrap();
     assert_eq!(links_left, 0);
-    assert_eq!(fx.index_seq(a).await, None);
+    assert_eq!(fx.index_seq(a, IndexKind::Links).await, None);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -437,7 +442,7 @@ async fn an_index_write_for_a_deleted_page_reports_it_gone() {
             .await
             .unwrap();
     assert_eq!(links_left, 0);
-    assert_eq!(fx.index_seq(a).await, None);
+    assert_eq!(fx.index_seq(a, IndexKind::Links).await, None);
 }
 
 /// `replace_for_doc` runs inside the reindex worker, which can be dropped

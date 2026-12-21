@@ -1,8 +1,9 @@
 //! Task index for Plan 31's workspace todo view. Tasks are derived from the
 //! markdown-cache contents of each doc — every time the cache refreshes, the
 //! indexer re-extracts task items and calls `upsert_for_doc` with the seq it
-//! rendered. The page's guard row (`index_seq`), which its link writes share,
-//! makes a refresh that finishes after a newer one write nothing.
+//! rendered. The `tasks_seq` column of the page's guard row (`index_seq`),
+//! a row its link writes share, makes a refresh that finishes after a newer
+//! one write nothing.
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -10,7 +11,7 @@ use sqlx::PgPool;
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::index_seq::{IndexSeq, IndexWrite, claim_index_write};
+use crate::index_seq::{IndexKind, IndexSeq, IndexWrite, claim_index_write};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DocTask {
@@ -75,12 +76,14 @@ pub trait TaskStore: Send + Sync + 'static {
     /// `completed_at` is preserved across re-indexing when the checked
     /// status doesn't change.
     ///
-    /// Claims the page's guard row first, as `LinkStore::replace_for_doc`
-    /// does, in one transaction with the write: `Skipped` when a refresh of
-    /// a later seq already wrote the page's indexes, `PageGone` when the
-    /// page no longer exists. Either way nothing is written and nobody is
-    /// notified. A write at the seq the guard already holds is written
-    /// again, so the links and the tasks of one refresh both land.
+    /// Claims the `tasks_seq` column of the page's guard row first, as
+    /// `LinkStore::replace_for_doc` claims `links_seq`, in one transaction
+    /// with the write: `Skipped` when a refresh of a later seq already wrote
+    /// the page's tasks, `PageGone` when the page no longer exists. Either
+    /// way nothing is written and nobody is notified. A write at the seq
+    /// `tasks_seq` already holds is written again. The links write doesn't
+    /// move `tasks_seq`, so the links and the tasks of one refresh both
+    /// land.
     ///
     /// On a [`TaskWrite::Edit`], an open task assigned to someone who
     /// wasn't assigned it before notifies them (`task_assigned`);
@@ -154,7 +157,7 @@ impl PgTaskStore {
         seq: IndexSeq,
     ) -> Result<IndexWrite> {
         let mut tx = crate::begin(&self.pool).await?;
-        let claimed = claim_index_write(&mut tx, doc_id, seq).await?;
+        let claimed = claim_index_write(&mut tx, doc_id, IndexKind::Tasks, seq).await?;
         if claimed != IndexWrite::Written {
             // Nothing written and nobody notified: dropping `tx` rolls it back.
             return Ok(claimed);

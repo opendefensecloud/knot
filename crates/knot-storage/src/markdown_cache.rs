@@ -76,9 +76,11 @@ pub trait MarkdownCacheStore: Send + Sync + 'static {
     /// Live pages the refresh sweep should refresh, in id order after
     /// `after`, at most `limit` of them: those whose cached Markdown is
     /// missing or was written by a renderer older than `current`, and those
-    /// whose links and tasks are behind their render (no `doc_index_seqs`
-    /// row, or one below the cache row's `rendered_at_seq`), as after a
-    /// refresh that died between its cache write and its index writes.
+    /// whose links or tasks are behind their render: no `doc_index_seqs`
+    /// row, or a `links_seq` or `tasks_seq` that is NULL or below the cache
+    /// row's `rendered_at_seq`. That is a page no refresh indexed under the
+    /// guard yet (as after an upgrade from 0.14.0), or one whose refresh
+    /// died after its cache write and before one of its index writes.
     async fn stale_ids(
         &self,
         current: i32,
@@ -257,7 +259,9 @@ impl MarkdownCacheStore for PgMarkdownCache {
              LEFT JOIN doc_index_seqs i ON i.doc_id = d.id
              WHERE d.archived_at IS NULL
                AND (c.doc_id IS NULL OR c.renderer_version < $1
-                    OR i.doc_id IS NULL OR i.indexed_at_seq < c.rendered_at_seq)
+                    OR i.doc_id IS NULL
+                    OR coalesce(i.links_seq, -1) < c.rendered_at_seq
+                    OR coalesce(i.tasks_seq, -1) < c.rendered_at_seq)
                AND ($2::uuid IS NULL OR d.id > $2)
              ORDER BY d.id
              LIMIT $3",

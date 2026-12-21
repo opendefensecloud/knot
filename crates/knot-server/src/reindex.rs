@@ -11,22 +11,30 @@
 //!     accumulates dirty doc-ids into a HashSet and flushes on a
 //!     periodic tick.
 //!
-//! With [`spawn_with_sweep`], the worker also refreshes the cached Markdown
-//! an older renderer wrote, and the task rows and page links of those pages
-//! (P17), and of pages whose links or tasks are behind their render (a
-//! refresh that died between the two writes, or one that ran before the
-//! index guard existed): a page nobody edits after an upgrade would otherwise keep its old
-//! render in zip exports, public shares and search, its old task rows, and
-//! no entry in the page graph. Each tick
-//! it takes a few stale pages, in id order, and refreshes them through the
-//! same path as an edit, except that unchanged task rows are left alone.
+//! With [`spawn_with_sweep`], the worker also refreshes stale pages (P17).
+//! A live page is stale when it has no cached Markdown, when an older
+//! renderer wrote it, or when its links or its tasks are behind its render
+//! (`MarkdownCacheStore::stale_ids`). They are behind when the page has no
+//! `doc_index_seqs` row, as for every page indexed before the guard
+//! existed, or when the row's `links_seq` or `tasks_seq` is unset or below
+//! the cache row's seq, as after a refresh that died between its cache
+//! write and one of its index writes. A refresh that died before its cache
+//! write leaves the render and the indexes of an older seq, which the sweep
+//! can't tell from a current page; the page's next refresh replaces them.
+//!
+//! A page nobody edits after an upgrade would otherwise keep its old render
+//! in zip exports, public shares and search, its old task rows, and no
+//! entry in the page graph. Each tick the sweep takes a few stale pages, in
+//! id order, and refreshes them through the same path as an edit, except
+//! that unchanged task rows are left alone.
 //!
 //! Failure handling: `refresh_markdown_and_index` failures are logged
 //! and dropped. The next dirty notification for the same doc will
 //! re-attempt; the task index is best-effort already (see
 //! `routes::api::markdown`). A stale page whose refresh fails is tried
 //! again on the sweep's next pass. That includes a refresh that wrote the
-//! Markdown but not the task rows or links: it marks the cache row stale again.
+//! Markdown but failed to write the task rows or links: it marks the cache
+//! row stale again.
 //!
 //! Each refresh runs in a task of its own, so a panic in it is logged and
 //! ends that refresh only, not the worker. A render can also kill the whole

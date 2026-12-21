@@ -522,6 +522,44 @@ async fn overlapping_task_writes_leave_exactly_the_newer_set() {
     assert_eq!(task_texts(&store, doc_id).await, [(0, "new".to_owned())]);
 }
 
+/// Each index moves only its own guard column: a newer refresh's link write
+/// leaves `tasks_seq` where it was, so an older refresh's task write still
+/// lands (the newer refresh's task write then replaces it), and the page's
+/// tasks stay behind its links until a task write catches up.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_index_write_moves_only_its_own_guard_column() {
+    let (pool, store, ws_id, doc_id, _) = setup_with_pool().await;
+    let links = PgLinkStore::new(pool.clone())
+        .replace_for_doc(ws_id, doc_id, &[], seq(6))
+        .await
+        .unwrap();
+    assert_eq!(links, IndexWrite::Written);
+    let guard = |pool: PgPool| async move {
+        sqlx::query_as::<_, (Option<i64>, Option<i64>)>(
+            "SELECT links_seq, tasks_seq FROM doc_index_seqs WHERE doc_id = $1",
+        )
+        .bind(doc_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(guard(pool.clone()).await, (Some(6), None));
+
+    let older_tasks = store
+        .upsert_for_doc(
+            ws_id,
+            doc_id,
+            &[open_task(0, "older")],
+            TaskWrite::Edit(None),
+            seq(5),
+        )
+        .await
+        .unwrap();
+    assert_eq!(older_tasks, IndexWrite::Written);
+    assert_eq!(guard(pool.clone()).await, (Some(6), Some(5)));
+    assert_eq!(task_texts(&store, doc_id).await, [(0, "older".to_owned())]);
+}
+
 /// The links and the tasks of one refresh share the page's guard row: the
 /// links write at a seq must not make the same refresh's task write skip.
 #[tokio::test(flavor = "multi_thread")]
