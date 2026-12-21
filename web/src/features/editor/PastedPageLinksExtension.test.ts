@@ -519,6 +519,21 @@ describe("pasted knot URLs", () => {
       expect(bound.editor.state.doc.textContent).toBe("");
     });
 
+    it("typing right after the rewrite is its own undo step, apart from the rewrite", async () => {
+      bound = mount({ resolveShortCode: () => Promise.resolve(A) });
+      bound.editor.view.pasteText(SHORT_URL, pasteEvent());
+      await tick();
+      typeText(bound.editor.view, " is the plan");
+      expect(bound.editor.state.doc.textContent).toBe("Roadmap is the plan");
+
+      bound.editor.commands.undo();
+      expect(linkRuns(bound)).toEqual([{ text: "Roadmap", href: DOC_A }]);
+      expect(bound.editor.state.doc.textContent).toBe("Roadmap");
+
+      bound.editor.commands.undo();
+      expect(linkRuns(bound)).toEqual([{ text: SHORT_URL, href: SHORT_URL }]);
+    });
+
     it("21 distinct codes: 20 lookups, the 21st stays an ordinary link", async () => {
       const resolveShortCode = vi.fn(() => Promise.resolve(A));
       bound = mount({ resolveShortCode });

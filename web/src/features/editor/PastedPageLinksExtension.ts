@@ -284,10 +284,14 @@ function rewriteShortLinks(
   if (!tr.docChanged) return;
 
   // The Yjs UndoManager merges changes within 500 ms into one undo step; a
-  // quick answer would make one undo remove the paste with its rewrite.
+  // quick answer would make one undo remove the paste with its rewrite, and
+  // typing right after the answer would be undone together with the rewrite.
+  // y-sync writes the rewrite into the Y.Doc inside dispatch, so stopping
+  // capture on both sides closes it as its own undo step.
   const undoState = yUndoPluginKey.getState(state) as { undoManager?: Y.UndoManager } | undefined;
   undoState?.undoManager?.stopCapturing();
   view.dispatch(tr.setMeta("preventAutolink", true));
+  undoState?.undoManager?.stopCapturing();
 }
 
 export const PastedPageLinksExtension = Extension.create<PastedPageLinksOptions, PastedPageLinksStorage>({
