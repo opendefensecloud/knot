@@ -72,8 +72,8 @@ the key's scopes and pages, rate limits and quotas.
 
 ## Get an agent to use it
 
-knot tells connected agents to search before a task and to write down what
-others will need. Agents follow this more reliably when your own instructions
+knot tells connected agents to search before a task, to write down what others
+will need, and to link pages as `[Title](knot://doc/<id>)`. Agents follow this more reliably when your own instructions
 say it too, for example in `CLAUDE.md`:
 
 ```markdown
