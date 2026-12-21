@@ -239,6 +239,32 @@ describe("pasted knot URLs", () => {
     expect(allLinkRuns(bound).every((run) => run.href === null)).toBe(true);
   });
 
+  it("row 2: a selection that only contains inline code still converts", () => {
+    bound = mount();
+    bound.editor.commands.setContent("<p>run <code>npm</code> now</p>");
+    placeSelection(bound, 1, 12); // the whole paragraph
+    bound.editor.view.pasteText(URL_A, pasteEvent());
+
+    expect(allLinkRuns(bound)).toEqual([
+      { text: "run ", href: DOC_A },
+      { text: "npm", href: null },
+      { text: " now", href: DOC_A },
+    ]);
+  });
+
+  it("select-all on a page with inline code, then pasting prose, still converts", () => {
+    bound = mount();
+    bound.editor.commands.setContent("<p>run <code>npm</code> now</p>");
+    bound.editor.commands.selectAll();
+    bound.editor.view.pasteText(`see ${URL_A} now`, pasteEvent());
+
+    expect(allLinkRuns(bound)).toEqual([
+      { text: "see ", href: null },
+      { text: URL_A, href: DOC_A },
+      { text: " now", href: null },
+    ]);
+  });
+
   it("knot://doc links pasted from within knot are untouched", () => {
     bound = mount({ getPageTitle: () => "Renamed since" });
     bound.editor.view.pasteHTML(`<a href="${DOC_A}">Roadmap</a>`, pasteEvent());

@@ -36,12 +36,11 @@
 
 import { Extension } from "@tiptap/core";
 import type { Mark, MarkType, Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { Plugin, PluginKey, TextSelection, type Transaction } from "@tiptap/pm/state";
+import { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { ySyncPluginKey } from "@tiptap/y-tiptap";
 
 import { DOC_HREF_PREFIX } from "./InternalLinkExtension";
 import { parseKnotUrl } from "./knotUrl";
-import { allowedHere } from "./PageLinkExtension";
 import { shownTitle } from "./pageLinkCandidates";
 
 /** Transaction meta marking an insert as a paste: `{ from, to }`, the range
@@ -109,6 +108,17 @@ function isUiPaste(tr: Transaction): boolean {
 
 function pasteMeta(tr: Transaction): Range | true | undefined {
   return tr.getMeta(PASTED_PAGE_LINKS_META) as Range | true | undefined;
+}
+
+/** True when a paste into `state` lands in a code block or in inline code.
+ *  Only where the selection starts counts: a selection that merely contains
+ *  inline code (select-all on a technical page) is a paste into ordinary
+ *  text, so no `rangeHasMark` over it. */
+function pasteLandsInCode(state: EditorState): boolean {
+  const $from = state.selection.$from;
+  if ($from.parent.type.spec.code) return true;
+  const code = state.schema.marks.code;
+  return code !== undefined && code.isInSet($from.marks()) !== undefined;
 }
 
 /** The ranges of `newDoc` that the batch's pastes changed. */
@@ -231,10 +241,10 @@ export const PastedPageLinksExtension = Extension.create<PastedPageLinksOptions,
 
           const readable = editor.storage.knotInternalLink.readableDocIds;
           if (readable === null) return null;
-          // Where the paste went: the selection it replaced (for route 2, the
-          // text it linked). Not the inserted range: pasted Markdown with
-          // inline code in it is still a paste into ordinary text.
-          if (!allowedHere(oldState, oldState.selection)) return null;
+          // Where the paste went: the start of the selection it replaced (for
+          // route 2, the text it linked). Not the inserted range: pasted
+          // Markdown with inline code in it is still a paste into ordinary text.
+          if (pasteLandsInCode(oldState)) return null;
           const link = newState.schema.marks.link;
           if (!link) return null;
 

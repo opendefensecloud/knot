@@ -50,7 +50,7 @@ function insertDocLink(editor: Editor, range: Range, id: string, title: string, 
 }
 
 /** False in a code block and in inline code. */
-export function allowedHere(state: EditorState, range: Range): boolean {
+function allowedHere(state: EditorState, range: Range): boolean {
   const $from = state.doc.resolve(range.from);
   if ($from.parent.type.spec.code) return false;
   const code = state.schema.marks.code;
