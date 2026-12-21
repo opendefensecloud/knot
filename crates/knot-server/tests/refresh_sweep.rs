@@ -1852,34 +1852,59 @@ async fn a_panic_in_a_detached_refresh_reaches_its_caller() {
     assert_eq!(cache.panicked(), 1);
 }
 
-/// A refresh whose caller is dropped while it waits for one of the
-/// `MAX_DETACHED_REFRESHES` permits never starts: the permit is taken in the
-/// caller's future, before anything is spawned, so a request that times out
-/// in the queue leaves no work behind.
+/// With every one of the `MAX_DETACHED_REFRESHES` permits taken (say by
+/// reads of a page whose room stopped answering), a refresh of another page
+/// doesn't queue behind them: it runs in its caller's future, as HTTP
+/// refreshes did before they were detached, bounded by the request's own
+/// timeout.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_detached_refresh_dropped_while_it_waits_for_a_permit_never_runs() {
+async fn a_refresh_finding_every_permit_taken_runs_in_its_callers_future() {
     let mut h = Harness::new().await;
-    let doc = h.page("a", "- [ ] queued\n").await;
+    let doc = h.page("a", "- [ ] not queued\n").await;
     h.state.detached_refresh_permits = Arc::new(Semaphore::new(0));
 
-    let waited = tokio::time::timeout(
-        Duration::from_millis(200),
+    let refreshed = tokio::time::timeout(
+        DEADLINE,
         refresh_markdown_and_index_detached(&h.state, doc, None),
     )
-    .await;
-    assert!(
-        waited.is_err(),
-        "the refresh ran without a permit: {waited:?}"
-    );
+    .await
+    .expect("the refresh queued for a permit");
 
-    // Long enough for a refresh that got the permit to write its render.
-    h.state.detached_refresh_permits.add_permits(1);
+    assert!(refreshed.unwrap().contains("not queued"));
+    let latest_seq = h.latest_seq(doc).await;
+    assert_eq!(h.index_seq(doc, IndexKind::Links).await, Some(latest_seq));
+    assert_eq!(h.index_seq(doc, IndexKind::Tasks).await, Some(latest_seq));
+    assert_eq!(h.tasks(doc).await, owned(&[(0, "not queued", false)]));
+    assert_eq!(h.state.detached_refresh_permits.available_permits(), 0);
+}
+
+/// A refresh that found no permit runs in its caller's future, so a caller
+/// dropped mid-refresh takes it along: no work outlives the request. The
+/// render it wrote is current and its links are not, so the sweep picks the
+/// page up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_without_a_permit_ends_with_its_caller() {
+    let mut h = Harness::new().await;
+    let target = h.empty_page("a").await;
+    let source = h.page("b", &format!("[t](knot://doc/{target})\n")).await;
+    let gate = h.gated_links();
+    h.state.detached_refresh_permits = Arc::new(Semaphore::new(0));
+
+    let request_state = h.state.clone();
+    let request = tokio::spawn(async move {
+        refresh_markdown_and_index_detached(&request_state, source, None).await
+    });
+    gate.entered().await;
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+
+    gate.open();
+    // Long enough for a refresh that went on without its caller to write.
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(h.cache_row(doc).await.is_none(), "the refresh ran");
-    assert_eq!(h.index_seq(doc, IndexKind::Links).await, None);
-    assert_eq!(h.index_seq(doc, IndexKind::Tasks).await, None);
-    assert!(h.tasks(doc).await.is_empty());
-    assert_eq!(h.state.detached_refresh_permits.available_permits(), 1);
+    assert_eq!(h.links().await, []);
+    assert_eq!(h.index_seq(source, IndexKind::Links).await, None);
+    assert_eq!(h.cache_row(source).await.unwrap().0, RENDERER_VERSION);
+    assert!(h.stale_ids().await.contains(&source));
 }
 
 /// A detached refresh that outlives its timeout (a room that stops

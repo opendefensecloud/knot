@@ -37,9 +37,9 @@ use crate::auth::{AuthContext, EffectiveDocRole};
 use crate::http_error::json_err;
 
 /// Detached refreshes ([`refresh_markdown_and_index_detached`]) one server
-/// process runs at once. `TimeoutLayer` no longer bounds them, so this does:
-/// under load, requests queue for a permit instead of piling up refreshes
-/// that each wait for a pool connection.
+/// process runs at once. `TimeoutLayer` doesn't bound them, so this does:
+/// under load, a request that finds every permit taken refreshes in its own
+/// future instead of piling up another refresh that outlives it.
 pub const MAX_DETACHED_REFRESHES: usize = 8;
 /// How long a detached refresh may run before it is given up. A refresh
 /// that waits on a room that stopped answering, or on a pool that hands out
@@ -238,24 +238,33 @@ pub async fn refresh_markdown_and_index(
 /// caller (client gone, `TimeoutLayer`) no longer cuts the refresh off between
 /// its cache write and its index writes. A panic in it resumes in the caller.
 ///
-/// The caller first waits for one of the [`MAX_DETACHED_REFRESHES`] permits
-/// (`AppState::detached_refresh_permits`) in its own future, so a request
-/// dropped while it waits spawns nothing. The task holds the permit until it
-/// ends, and gives up with [`RefreshError::Cancelled`] after
-/// `AppState::detached_refresh_timeout`; the reindex sweep re-does the index
-/// writes such a refresh left undone.
+/// At most [`MAX_DETACHED_REFRESHES`] run at once
+/// (`AppState::detached_refresh_permits`). The permit is taken in the
+/// caller's future without waiting, and the task holds it until it ends; it
+/// gives up with [`RefreshError::Cancelled`] after
+/// `AppState::detached_refresh_timeout`. A caller that finds every permit
+/// taken, say by reads of a page whose room stopped answering, runs the
+/// refresh in its own future instead, as before refreshes were detached:
+/// it doesn't queue behind the stuck ones, the request's own timeout bounds
+/// it, and nothing outlives the request. Either way, the reindex sweep
+/// re-does the index writes a refresh that was cut off left undone.
 pub async fn refresh_markdown_and_index_detached(
     state: &AppState,
     doc_id: Uuid,
     actor_id: Option<Uuid>,
 ) -> Result<String, RefreshError> {
-    // The semaphore is never closed; a closed one would refuse every refresh.
-    let permit = state
-        .detached_refresh_permits
-        .clone()
-        .acquire_owned()
-        .await
-        .map_err(|_| RefreshError::Cancelled(doc_id))?;
+    let permit = match state.detached_refresh_permits.clone().try_acquire_owned() {
+        Ok(permit) => permit,
+        Err(tokio::sync::TryAcquireError::NoPermits) => {
+            tracing::debug!(
+                %doc_id,
+                "every detached refresh permit is taken; refreshing in the request"
+            );
+            return refresh_markdown_and_index(state, doc_id, actor_id).await;
+        }
+        // The semaphore is never closed; a closed one would refuse every refresh.
+        Err(tokio::sync::TryAcquireError::Closed) => return Err(RefreshError::Cancelled(doc_id)),
+    };
     let detached_state = state.clone();
     let timeout = state.detached_refresh_timeout;
     let refresh = tokio::spawn(
