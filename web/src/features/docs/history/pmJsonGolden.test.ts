@@ -34,6 +34,7 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 
 import { createExtensions } from "../../editor/extensions";
+import { DEFAULT_PASTED_PAGE_LINKS } from "../../editor/PastedPageLinksExtension";
 
 const FIXTURES = join(import.meta.dirname, "../../../../../crates/knot-history/tests/fixtures");
 const GOLDEN = join(FIXTURES, "pm_json_golden.json");
@@ -224,7 +225,12 @@ function goldenCases(): FixtureCase[] {
   for (const [name, content] of SCHEMA_CASES) {
     const doc = newDoc();
     const schema = getSchema(
-      createExtensions({ doc, awareness: new Awareness(doc), user: { name: "t", color: "#000000" } }),
+      createExtensions({
+        pastedPageLinks: DEFAULT_PASTED_PAGE_LINKS,
+        doc,
+        awareness: new Awareness(doc),
+        user: { name: "t", color: "#000000" },
+      }),
     );
     prosemirrorJSONToYXmlFragment(schema, { type: "doc", content }, doc.getXmlFragment("default"));
     cases.push(finish(name, doc));

@@ -16,6 +16,7 @@ import canonical from "../../../../tools/schema.json";
 import { viewerSchema } from "../docs/history/viewerContent";
 
 import { createExtensions, createSchemaExtensions } from "./extensions";
+import { DEFAULT_PASTED_PAGE_LINKS } from "./PastedPageLinksExtension";
 import { NODE_KINDS, MARK_KINDS } from "./schema";
 
 function mount(): Editor {
@@ -23,6 +24,7 @@ function mount(): Editor {
   const awareness = new Awareness(doc);
   return new Editor({
     extensions: createExtensions({
+      pastedPageLinks: DEFAULT_PASTED_PAGE_LINKS,
       doc,
       awareness,
       user: { name: "test", color: "#000" },
@@ -159,6 +161,7 @@ describe("editor schema alignment", () => {
     const awareness = new Awareness(doc);
     const editor = new Editor({
       extensions: createExtensions({
+        pastedPageLinks: DEFAULT_PASTED_PAGE_LINKS,
         doc,
         awareness,
         user: { name: "test", color: "#000" },
@@ -192,6 +195,7 @@ describe("editor schema alignment", () => {
     const awareness = new Awareness(doc);
     const editor = new Editor({
       extensions: createExtensions({
+        pastedPageLinks: DEFAULT_PASTED_PAGE_LINKS,
         doc,
         awareness,
         user: { name: "test", color: "#000" },
@@ -276,6 +280,7 @@ describe("editor schema alignment", () => {
     const awareness = new Awareness(doc);
     const editor = new Editor({
       extensions: createExtensions({
+        pastedPageLinks: DEFAULT_PASTED_PAGE_LINKS,
         doc,
         awareness,
         user: { name: "test", color: "#000" },
@@ -390,6 +395,7 @@ const CREATE_EXTENSIONS_ORDER = [
 function liveExtensions() {
   const doc = new Y.Doc();
   return createExtensions({
+    pastedPageLinks: DEFAULT_PASTED_PAGE_LINKS,
     doc,
     awareness: new Awareness(doc),
     user: { name: "test", color: "#000000" },

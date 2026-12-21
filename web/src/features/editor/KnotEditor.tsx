@@ -13,13 +13,12 @@ import {
 import * as Y from "yjs";
 import { useNavigate } from "react-router-dom";
 
-import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { useSession } from "../../auth/SessionContext";
 import { colorFor } from "../../components/ui/Avatar";
 import { blobsApi } from "../../lib/blobs.api";
 import { commentsApi } from "../../lib/comments.api";
-import { shortLinksApi } from "../../lib/shortLinks.api";
 import { suggestionsApi, type SuggestionWithReplies } from "../../lib/suggestions.api";
 import { useUi } from "../../stores/ui";
 
@@ -27,7 +26,6 @@ import { encodeAnchorRange } from "../comments/anchor";
 import { encodeSuggestionAnchors } from "../suggestions/anchor";
 import { classifySuggestion, type SuggestionLive } from "../suggestions/liveState";
 import { SCOPE_TOOLTIP, suggestionScope, type SuggestionScope } from "../suggestions/scope";
-import { isEditModeShortcut } from "../docs/editMode";
 import { stickyCoverBottom } from "../docs/readingAnchor";
 import { workspaceApi } from "../workspace/workspace.api";
 import { docsApi } from "../docs/docs.api";
@@ -48,9 +46,9 @@ import {
   refreshSuggestionHighlights,
   setSuggestionsEditorRef,
 } from "./SuggestionsHighlightExtension";
+import { knotPasteProps } from "./knotPasteProps";
 import { KnotProvider, type CommentChangeMsg, type ProviderStatus } from "./KnotProvider";
-import { looksLikeMarkdown, markdownToHtml } from "./markdownPaste";
-import { PASTED_PAGE_LINKS_META } from "./PastedPageLinksExtension";
+import { createPastedPageLinksOptions } from "./pastedPageLinkOptions";
 import { type KnotEditorHandle, placeCaretAtReadingLine, revealCaretBelowBand } from "./readingCaret";
 import { useReadableDocIds } from "./readableDocIds";
 import { abortableWait, uploadFiles } from "./uploadFiles";
@@ -146,17 +144,6 @@ export function KnotEditor({
 
 const IMAGE_RE = /^image\/(png|jpe?g|gif|webp)$/;
 function isImageType(t: string): boolean { return IMAGE_RE.test(t); }
-
-/** A page's title from the lists the client already holds (the ones the
- *  readable set is built from), or null when none has it yet. */
-function cachedPageTitle(qc: QueryClient, id: string): string | null {
-  for (const key of ["docs", "templates", "archive"]) {
-    const listed = qc.getQueryData<{ ok: { id: string; title: string }[] } | { error: unknown }>([key]);
-    const page = listed && "ok" in listed ? listed.ok.find((entry) => entry.id === id) : undefined;
-    if (page) return page.title;
-  }
-  return null;
-}
 
 function EditorBody({
   pair,
@@ -368,18 +355,7 @@ function EditorBody({
         // A pasted link to a page of this knot becomes a page link. Both
         // functions read live data: the editor keeps the options it was
         // created with.
-        pastedPageLinks: {
-          origin: window.location.origin,
-          getPageTitle: (id) => cachedPageTitle(qc, id),
-          resolveShortCode: async (code) => {
-            try {
-              const r = await shortLinksApi.resolve(code);
-              return "ok" in r ? r.ok.doc_id : null;
-            } catch {
-              return null;
-            }
-          },
-        },
+        pastedPageLinks: createPastedPageLinksOptions(qc, window.location.origin),
         // `[[` page links: the sidebar's doc list (readable, not archived,
         // no templates), and for editors of this page a subpage on the fly.
         // The server checks the right to add a subpage here either way.
@@ -405,66 +381,12 @@ function EditorBody({
       }),
       editable: canEdit,
       editorProps: {
-        handleDOMEvents: {
-          keydown: (_view, event) => {
-            // Mod+E (⌘E on a Mac, Ctrl+E elsewhere) toggles edit mode
-            // (DocPage listens on window). @tiptap/extension-code binds the
-            // same chord, `Mod-e`, to toggleCode; returning true skips
-            // ProseMirror's keymaps, and the event still bubbles to the
-            // window listener. isEditModeShortcut reads Mod the way
-            // prosemirror-keymap does, so a Mac's Ctrl+E is not caught here
-            // and reaches Tiptap's end-of-line binding.
-            if (isEditModeShortcut(event)) return true;
-            if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "v") {
-              plainPasteRef.current = event.shiftKey;
-            }
-            return false;
-          },
-        },
+        ...knotPasteProps({ getEditor: () => editorRef.current, notify, uploadAndInsert, plainPasteRef }),
         handleDrop(_view, event, _slice, _moved) {
           const files = Array.from((event as DragEvent).dataTransfer?.files ?? []);
           if (files.length === 0) return false;
           event.preventDefault();
           void uploadAndInsert(files);
-          return true;
-        },
-        handlePaste(view, event) {
-          const clipboard = (event as ClipboardEvent).clipboardData;
-          const files = Array.from(clipboard?.files ?? []);
-          if (files.length > 0) {
-            event.preventDefault();
-            void uploadAndInsert(files);
-            return true;
-          }
-          // Consume the latch on every paste, so a plain-text paste never
-          // leaks its opt-out into the next one.
-          const plainOnly = plainPasteRef.current;
-          plainPasteRef.current = false;
-          if (plainOnly) return false;
-          // A rich-text source already carries structure; ProseMirror's own
-          // clipboard parser handles it better than a Markdown round-trip.
-          if (clipboard?.types.includes("text/html")) return false;
-          const ed = editorRef.current;
-          // Inside a code block or a code mark, a paste must stay verbatim.
-          if (!ed || ed.isActive("code_block") || ed.isActive("code")) return false;
-          const text = clipboard?.getData("text/plain") ?? "";
-          if (!looksLikeMarkdown(text)) return false;
-          event.preventDefault();
-          const html = markdownToHtml(text);
-          // A table pasted into a table goes through ProseMirror's own paste,
-          // where prosemirror-tables fills the cells from the caret's on
-          // instead of nesting a table in the cell, which GFM can't hold.
-          // That paste comes back here without clipboard data and falls
-          // through. The pasted header row lands on the caret's row, so it
-          // stays a header only when that row is one.
-          if (ed.isActive("table") && html.includes("<table")) {
-            view.pasteHTML(ed.isActive("table_header") ? html : html.replace(/<(\/?)th\b/g, "<$1td"));
-          } else {
-            // insertContent is no paste to ProseMirror; the meta tells the
-            // pasted-page-links step it is one.
-            ed.chain().focus().insertContent(html).setMeta(PASTED_PAGE_LINKS_META, true).run();
-          }
-          notify("info", "Pasted as Markdown");
           return true;
         },
       },

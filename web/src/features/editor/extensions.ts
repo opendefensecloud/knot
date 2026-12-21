@@ -36,7 +36,6 @@ import { MentionExtension, type MentionMember } from "./MentionExtension";
 import { DateTimeExtension } from "./DateTimeExtension";
 import { PageLinkExtension, type PageLinkOptions } from "./PageLinkExtension";
 import {
-  DEFAULT_PASTED_PAGE_LINKS,
   PASTED_PAGE_LINKS_META,
   PastedPageLinksExtension,
   type PastedPageLinksOptions,
@@ -403,7 +402,9 @@ export function createSchemaExtensions(opts: {
  *  inserted right after `link` and the comment and suggestion highlights
  *  appended, so the order is the one this editor has always had. History is
  *  disabled because Yjs UndoManager owns undo. The pasted-page-links step
- *  comes last; it is an editing aid, so the viewer's set does not have it. */
+ *  comes last; it is an editing aid, so the viewer's set does not have it.
+ *  Callers must pass `pastedPageLinks`: there is no default, so an editor
+ *  cannot silently ship without the page-link wiring. */
 export function createExtensions(opts: {
   doc: Y.Doc;
   awareness: Awareness;
@@ -413,7 +414,7 @@ export function createExtensions(opts: {
   navigate?: NavigateFunction;
   fetchMembers?: () => Promise<MentionMember[]>;
   pageLinks?: PageLinkOptions;
-  pastedPageLinks?: PastedPageLinksOptions;
+  pastedPageLinks: PastedPageLinksOptions;
 }): AnyExtension[] {
   const content = createSchemaExtensions({
     navigate: opts.navigate,
@@ -446,6 +447,6 @@ export function createExtensions(opts: {
       draft: null,
       onSelect: opts.onSelectSuggestion ?? (() => {}),
     }),
-    PastedPageLinksExtension.configure(opts.pastedPageLinks ?? DEFAULT_PASTED_PAGE_LINKS),
+    PastedPageLinksExtension.configure(opts.pastedPageLinks),
   ];
 }

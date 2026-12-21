@@ -10,6 +10,7 @@ import * as Y from "yjs";
 
 import { typeText } from "../../test/editorInput";
 import { createExtensions } from "./extensions";
+import { DEFAULT_PASTED_PAGE_LINKS } from "./PastedPageLinksExtension";
 import type { PageLinkOptions } from "./PageLinkExtension";
 
 const PAGES = [
@@ -33,6 +34,7 @@ function mount(pageLinks: Partial<PageLinkOptions> = {}) {
   const editor = new Editor({
     element,
     extensions: createExtensions({
+      pastedPageLinks: DEFAULT_PASTED_PAGE_LINKS,
       doc: ydoc,
       awareness,
       user: { name: "Test User", color: "#336699" },

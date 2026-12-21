@@ -25,6 +25,7 @@ import * as Y from "yjs";
 import { mountBoundEditor, type BoundEditor } from "../../test/boundEditor";
 import { linkRuns, pasteEvent, placeSelection, typeText } from "../../test/editorInput";
 import { createExtensions } from "./extensions";
+import { DEFAULT_PASTED_PAGE_LINKS } from "./PastedPageLinksExtension";
 
 const DOC = "knot://doc/0b8f1c1e-2c1a-4c55-9a39-2f0e6f7f0a11";
 const USER = "knot://user/5d6c7b8a-1111-4222-8333-944455556666";
@@ -143,6 +144,7 @@ describe("clicking internal links", () => {
     return new Editor({
       element: document.createElement("div"),
       extensions: createExtensions({
+        pastedPageLinks: DEFAULT_PASTED_PAGE_LINKS,
         doc,
         awareness: new Awareness(doc),
         user: { name: "t", color: "#336699" },

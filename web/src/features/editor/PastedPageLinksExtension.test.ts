@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 
 import { fragmentXml, mountBoundEditor, type BoundEditor } from "../../test/boundEditor";
-import { linkRuns, pasteEvent, placeSelection, typeText, type LinkRun } from "../../test/editorInput";
+import { allLinkRuns, linkRuns, pasteEvent, placeSelection, typeText } from "../../test/editorInput";
 import { markdownToHtml } from "./markdownPaste";
 import { PASTED_PAGE_LINKS_KEY, PASTED_PAGE_LINKS_META } from "./PastedPageLinksExtension";
 
@@ -74,18 +74,6 @@ function peerTypesAtStart(bound: BoundEditor, text: string) {
   (first.get(0) as Y.XmlText).insert(0, text);
   Y.applyUpdate(bound.ydoc, Y.encodeStateAsUpdate(peer, Y.encodeStateVector(bound.ydoc)), "remote");
   peer.destroy();
-}
-
-/** Every paragraph's runs, not only the first one's. */
-function allLinkRuns(bound: BoundEditor): LinkRun[] {
-  const runs: LinkRun[] = [];
-  bound.editor.state.doc.descendants((node) => {
-    if (!node.isText) return true;
-    const link = node.marks.find((mark) => mark.type.name === "link");
-    runs.push({ text: node.text ?? "", href: link ? (link.attrs.href as string) : null });
-    return false;
-  });
-  return runs;
 }
 
 function pressPlainPaste(bound: BoundEditor) {

@@ -16,6 +16,7 @@ import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 
 import { createExtensions } from "../extensions";
+import { DEFAULT_PASTED_PAGE_LINKS } from "../PastedPageLinksExtension";
 
 let editorRef: ReactEditor | null = null;
 
@@ -23,6 +24,7 @@ function Harness({ ydoc, editable }: { ydoc: Y.Doc; editable: boolean }) {
   const editor = useEditor({
     editable,
     extensions: createExtensions({
+      pastedPageLinks: DEFAULT_PASTED_PAGE_LINKS,
       doc: ydoc,
       awareness: new Awareness(ydoc),
       user: { name: "T", color: "#336699" },

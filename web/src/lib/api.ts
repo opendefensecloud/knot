@@ -44,7 +44,7 @@ export async function readApiError(res: Response): Promise<ApiError> {
   return apiErrorFrom(res.status, body);
 }
 
-const NETWORK_ERROR: ApiError = { code: "network", message: "Network error", details: {}, status: 0 };
+export const NETWORK_ERROR: ApiError = { code: "network", message: "Network error", details: {}, status: 0 };
 
 /** GETs a file the browser should save: its body as a blob, or the error,
  *  so a refused download (a 429, say) can be shown instead of a failed
