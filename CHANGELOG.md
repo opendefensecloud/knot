@@ -35,30 +35,47 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 - Links to knot pages pasted before the upgrade stay ordinary links and
   don't count in the graph. Linking the page again with `[[`, or pasting
   the link again, makes it a page link.
-- Rolling back to 0.14.0 needs no database restore. Run this, at a quiet
-  moment, then roll back:
+- Markdown exports and imports over HTTP (`GET` and `POST
+  /api/docs/{id}/markdown`, which MCP `read_page` and `append_to_page`
+  use, and workspace import) now finish their re-indexing in the
+  background when the request is cancelled. Each pod runs at most 8 such
+  background refreshes at once, each for at most 120 s. A request that
+  finds all 8 busy re-indexes within the request itself, as before, so a
+  slow page cannot hold up requests for other pages. A new counter,
+  `knot_index_writes_skipped_total{index="links"|"tasks"}`, counts index
+  writes skipped because a newer refresh of the page had already written
+  them. Occasional skips are expected: each is an overlap that the new
+  guard settled.
+- Rolling back to 0.14.0 needs no database restore. Let a running
+  migrate Job finish first. Then check which of the two migrations
+  committed, since a halted upgrade can leave only the first:
+
+  ```sql
+  SELECT version FROM _sqlx_migrations
+  WHERE version IN (20261220120000, 20261221120000);
+  ```
+
+  No rows: nothing to undo, roll back. Otherwise run this, at a quiet
+  moment, then roll back. It works whether one or both committed:
 
   ```sql
   BEGIN;
   SET LOCAL lock_timeout = '5s';
-  SELECT set_config('knot.renderer_version', '2', true);
-  UPDATE doc_markdown_cache SET renderer_version = 2 WHERE renderer_version > 2;
-  DROP TABLE doc_index_seqs;
-  DROP TABLE doc_links;
+  DROP TABLE IF EXISTS doc_index_seqs;
+  DROP TABLE IF EXISTS doc_links;
   DELETE FROM _sqlx_migrations WHERE version IN (20261220120000, 20261221120000);
   COMMIT;
   ```
 
-  The `set_config` and `UPDATE` lines mark the pages for indexing again.
-  Leave them out and a later upgrade starts with an empty link index and
-  never re-indexes the pages nobody edited in between, so their links stay
-  missing from the graph until each page is edited. The `UPDATE` rewrites
-  every page's cached Markdown (a few seconds per 1,000 pages) while page
-  loads and edits go on. The `DROP`s come last because they
-  lock `documents` and `workspaces` (`ACCESS EXCLUSIVE`, as dropping the
-  tables' foreign keys needs) until the `COMMIT`: all page loads and page
-  writes pause while it waits for that lock and for the moment it holds
-  it. It waits at most 5 s; if it fails with `canceling statement due to
+  Nothing has to be marked for re-indexing. Upgrading again creates
+  `doc_index_seqs` empty, so the background pass re-indexes every page
+  once, as on the first upgrade. 0.14.0 keeps serving the cached Markdown
+  this release wrote: renderer version 3 writes the same Markdown as
+  0.14.0's version 2 and only adds the link index. The `DROP`s lock
+  `documents` and `workspaces` (`ACCESS EXCLUSIVE`, which dropping the
+  tables' foreign keys needs) until the `COMMIT`. All page loads and page
+  writes pause while the `DROP`s wait for that lock and while they hold
+  it. It waits at most 5 s. If it fails with `canceling statement due to
   lock timeout`, nothing was changed: run it again once the long
   transaction on `documents` (a `pg_dump`, a report query) has finished.
 
@@ -82,13 +99,12 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
   without saying why. knot now says it couldn't open the link and to try
   again, or that it couldn't get a link. The same happens when the
   connection drops, where opening a short link used to stay at "Opening…".
-- Removed links no longer come back in the graph, and removed or
-  reassigned tasks no longer come back on `/tasks` or notify their
-  assignee again, when two refreshes of a page overlap. This happened with
-  several replicas, or when an agent read a page while someone edited it.
-  A page whose Markdown export request was cancelled midway still gets its
-  links and tasks indexed. After the upgrade, every page is re-indexed once
-  in the background, which also repairs rows this left behind.
+- Removed or reassigned tasks no longer come back on `/tasks` or notify
+  their assignee again when two refreshes of a page overlap. This happened
+  with several replicas, or when an agent read a page while someone edited
+  it. A page whose Markdown export request was cancelled midway still gets
+  its tasks indexed. After the upgrade, every page is re-indexed once in
+  the background, which also repairs task rows this left behind.
 
 ## [0.14.0] - 2026-12-20
 
