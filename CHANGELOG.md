@@ -28,9 +28,21 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 - Links to knot pages pasted before the upgrade stay ordinary links and
   don't count in the graph. Linking the page again with `[[`, or pasting
   the link again, makes it a page link.
-- Rolling back needs no database restore: run `DROP TABLE doc_links;` and
-  `DELETE FROM _sqlx_migrations WHERE version = 20261220120000;` in one
-  transaction, then roll back.
+- Rolling back needs no database restore. Run this, then roll back:
+
+  ```sql
+  BEGIN;
+  DROP TABLE doc_links;
+  DELETE FROM _sqlx_migrations WHERE version = 20261220120000;
+  SELECT set_config('knot.renderer_version', '2', true);
+  UPDATE doc_markdown_cache SET renderer_version = 2 WHERE renderer_version > 2;
+  COMMIT;
+  ```
+
+  The `set_config` and `UPDATE` lines mark the pages for indexing again.
+  Leave them out and a later upgrade starts with an empty link index and
+  never re-indexes the pages nobody edited in between, so their links stay
+  missing from the graph until each page is edited.
 
 ### Added
 - The graph: a map of how pages link to each other. Open it with Graph in
