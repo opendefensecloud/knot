@@ -50,6 +50,9 @@ pub enum RefreshError {
     Serialise(String),
     #[error("reading stored state: {0}")]
     Storage(String),
+    /// The runtime cancelled the detached refresh (shutdown).
+    #[error("refresh task cancelled for {0}")]
+    Cancelled(Uuid),
 }
 
 /// Why [`current_snapshot`] could not copy a page's state, and why
@@ -200,6 +203,10 @@ async fn room_snapshot(
 /// task indexer so a fresh `task_assigned` notification can name an actor
 /// and self-assignment can be suppressed. Pass `None` when the caller has
 /// no edit to attribute (e.g. a plain export) or genuinely doesn't know.
+///
+/// An HTTP handler calls [`refresh_markdown_and_index_detached`] instead:
+/// a future dropped with its request (client gone, `TimeoutLayer`) would
+/// stop this one between its cache write and its index writes.
 pub async fn refresh_markdown_and_index(
     state: &AppState,
     doc_id: Uuid,
@@ -211,6 +218,28 @@ pub async fn refresh_markdown_and_index(
         TaskIndex::Write(knot_storage::TaskWrite::Edit(actor_id)),
     )
     .await
+}
+
+/// [`refresh_markdown_and_index`] in a task of its own, awaited: dropping the
+/// caller (client gone, `TimeoutLayer`) no longer cuts the refresh off between
+/// its cache write and its index writes. A panic in it resumes in the caller.
+pub async fn refresh_markdown_and_index_detached(
+    state: &AppState,
+    doc_id: Uuid,
+    actor_id: Option<Uuid>,
+) -> Result<String, RefreshError> {
+    let detached_state = state.clone();
+    let refresh =
+        tokio::spawn(
+            async move { refresh_markdown_and_index(&detached_state, doc_id, actor_id).await },
+        );
+    match refresh.await {
+        Ok(refreshed) => refreshed,
+        Err(join_error) if join_error.is_panic() => {
+            std::panic::resume_unwind(join_error.into_panic())
+        }
+        Err(_) => Err(RefreshError::Cancelled(doc_id)),
+    }
 }
 
 /// Export the doc to markdown WITHOUT re-running the task indexer.
@@ -514,7 +543,7 @@ pub(super) async fn export_inline(
     }
     // A plain export doesn't edit the doc, so there's no actor to
     // attribute a `task_assigned` notification to.
-    let text = match refresh_markdown_and_index(&state, doc_id, None).await {
+    let text = match refresh_markdown_and_index_detached(&state, doc_id, None).await {
         Ok(t) => t,
         Err(e) => {
             tracing::error!(error=?e, %doc_id, "md export refresh");
@@ -653,7 +682,7 @@ pub(super) async fn import_inline(
 
     match applied {
         Ok(_seq) => {
-            let _ = refresh_markdown_and_index(&state, doc_id, Some(ctx.user_id)).await;
+            let _ = refresh_markdown_and_index_detached(&state, doc_id, Some(ctx.user_id)).await;
             StatusCode::NO_CONTENT.into_response()
         }
         Err(e) => {

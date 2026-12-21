@@ -8,22 +8,24 @@
 //! the sweep refreshes it in full later.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use knot_crdt::{Rooms, SnapshotPolicy, YrsEngine};
 use knot_markdown::RENDERER_VERSION;
 use knot_server::AppState;
-use knot_server::routes::api::markdown::{export_markdown_only, refresh_markdown_and_index};
+use knot_server::routes::api::markdown::{
+    export_markdown_only, refresh_markdown_and_index, refresh_markdown_and_index_detached,
+};
 use knot_storage::{
     AssignedTask, DocTask, DocTaskInput, IndexKind, IndexSeq, IndexWrite, LinkStore,
     LinkStoreError, MarkdownCacheEntry, MarkdownCacheError, MarkdownCacheStore, PgLinkStore,
     PgMarkdownCache, PgSnapshotStore, PgTaskStore, PgUpdatesStore, SnapshotStore, TaskStore,
-    TaskStoreError, TaskWrite, UpdatesStore, WorkspaceRole,
+    TaskStoreError, TaskWrite, UpdateSource, UpdatesStore, WorkspaceRole,
 };
 use sqlx::PgPool;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, Semaphore, mpsc};
 use uuid::Uuid;
 
 /// How long a test waits for the sweep. Its first pass starts at once and
@@ -330,6 +332,41 @@ impl Harness {
         links
     }
 
+    /// Replaces the link store with one that holds the next link write
+    /// until it is opened. Call before copying the state.
+    fn gated_links(&mut self) -> Arc<GatedLinks> {
+        let links = Arc::new(GatedLinks {
+            inner: PgLinkStore::new(self.pool().clone()),
+            armed: AtomicBool::new(true),
+            entered: Notify::new(),
+            open: Semaphore::new(0),
+        });
+        self.state.links = Some(links.clone());
+        links
+    }
+
+    /// Replaces `doc`'s content with `md` through its room, as a Markdown
+    /// import does, and returns the seq of that edit.
+    async fn replace_content(&self, doc: Uuid, md: &str) -> i64 {
+        let room = self.rooms.acquire(doc).await.unwrap();
+        let (_, update_bytes) = knot_markdown::from_markdown::parse(md).unwrap();
+        let (reply, replied) = tokio::sync::oneshot::channel();
+        room.tx
+            .send(knot_crdt::Event::ReplaceWithMarkdown {
+                update_bytes,
+                by_user: Some(self.user),
+                source: UpdateSource::Import,
+                meta: None,
+                reply,
+            })
+            .await
+            .expect("the room stopped");
+        replied
+            .await
+            .expect("the room dropped the reply")
+            .expect("the room could not replace the content")
+    }
+
     /// The workspace's links, from the real link store.
     async fn links(&self) -> Vec<(Uuid, Uuid)> {
         PgLinkStore::new(self.pool().clone())
@@ -608,6 +645,58 @@ impl LinkStore for FlakyLinks {
         {
             self.failed.fetch_add(1, Ordering::SeqCst);
             return Err(LinkStoreError::Sqlx(sqlx::Error::PoolTimedOut));
+        }
+        self.inner
+            .replace_for_doc(workspace_id, source_doc_id, targets, seq)
+            .await
+    }
+
+    async fn list_for_workspace(
+        &self,
+        workspace_id: Uuid,
+        hidden: &[Uuid],
+    ) -> Result<Vec<(Uuid, Uuid)>, LinkStoreError> {
+        self.inner.list_for_workspace(workspace_id, hidden).await
+    }
+}
+
+/// The link store, except that it holds its first write until opened, and
+/// lets every later write through at once: one refresh stops between its
+/// cache write and its link write while others pass it.
+struct GatedLinks {
+    inner: PgLinkStore,
+    armed: AtomicBool,
+    entered: Notify,
+    open: Semaphore,
+}
+
+impl GatedLinks {
+    /// Waits until the first write is held.
+    async fn entered(&self) {
+        tokio::time::timeout(Duration::from_secs(10), self.entered.notified())
+            .await
+            .expect("a link write reached the gate");
+    }
+
+    /// Lets the held write through.
+    fn open(&self) {
+        self.open.add_permits(1);
+    }
+}
+
+#[async_trait::async_trait]
+impl LinkStore for GatedLinks {
+    async fn replace_for_doc(
+        &self,
+        workspace_id: Uuid,
+        source_doc_id: Uuid,
+        targets: &[Uuid],
+        seq: IndexSeq,
+    ) -> Result<IndexWrite, LinkStoreError> {
+        if self.armed.swap(false, Ordering::SeqCst) {
+            self.entered.notify_one();
+            // Given back at once: the semaphore is only the gate.
+            drop(self.open.acquire().await);
         }
         self.inner
             .replace_for_doc(workspace_id, source_doc_id, targets, seq)
@@ -1434,4 +1523,91 @@ async fn a_refresh_killed_between_its_link_and_task_writes_leaves_the_page_stale
     assert_eq!(h.index_seq(doc, IndexKind::Tasks).await, Some(rendered_seq));
     let stale = h.stale_ids().await;
     assert!(stale.is_empty(), "still swept on every pass: {stale:?}");
+}
+
+/// Two refreshes of one page that finish in the wrong order: the older one,
+/// held between its cache write and its link write, writes its links last.
+/// The newer refresh's links stay, and the page isn't marked stale.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_refresh_finishing_last_leaves_the_newer_links() {
+    let mut h = Harness::new().await;
+    let target = h.empty_page("a").await;
+    let source = h.page("b", &format!("[t](knot://doc/{target})\n")).await;
+    let gate = h.gated_links();
+
+    let older_state = h.state.clone();
+    let older_refresh =
+        tokio::spawn(async move { refresh_markdown_and_index(&older_state, source, None).await });
+    gate.entered().await;
+
+    let newer_seq = h.replace_content(source, "plain\n").await;
+    refresh_markdown_and_index(&h.state, source, None)
+        .await
+        .unwrap();
+    assert_eq!(h.links().await, []);
+
+    gate.open();
+    let older_text = older_refresh.await.unwrap().unwrap();
+    assert!(
+        older_text.contains(&format!("knot://doc/{target}")),
+        "the older refresh rendered the link: {older_text:?}"
+    );
+
+    assert_eq!(h.links().await, []);
+    let (version, markdown, _) = h.cache_row(source).await.unwrap();
+    assert_eq!((version, markdown.as_str()), (RENDERER_VERSION, "plain\n"));
+    assert_eq!(h.index_seq(source, IndexKind::Links).await, Some(newer_seq));
+    assert_eq!(h.index_seq(source, IndexKind::Tasks).await, Some(newer_seq));
+}
+
+/// A request that is dropped (its client went away, or `TimeoutLayer` gave
+/// up) between the refresh's cache write and its link write no longer cuts
+/// the refresh off: it runs in a task of its own and writes the links.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_detached_refresh_finishes_after_its_caller_is_dropped() {
+    let mut h = Harness::new().await;
+    let target = h.empty_page("a").await;
+    let source = h.page("b", &format!("[t](knot://doc/{target})\n")).await;
+    let gate = h.gated_links();
+
+    let request_state = h.state.clone();
+    let request = tokio::spawn(async move {
+        refresh_markdown_and_index_detached(&request_state, source, None).await
+    });
+    gate.entered().await;
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+
+    gate.open();
+    let deadline = tokio::time::Instant::now() + DEADLINE;
+    while h.links().await != [(source, target)] {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the detached refresh did not write the links: {:?}",
+            h.links().await
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    // The tasks are written after the links: the whole refresh finished.
+    let latest_seq = h.latest_seq(source).await;
+    h.wait_until_indexed(source, latest_seq).await;
+    assert_eq!(h.cache_row(source).await.unwrap().0, RENDERER_VERSION);
+}
+
+/// A panic in the detached refresh reaches its caller as a panic, as it did
+/// before the refresh had a task of its own: never an `Ok` or an error.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_panic_in_a_detached_refresh_reaches_its_caller() {
+    let mut h = Harness::new().await;
+    let doc = h.page("a", "- [ ] boom\n").await;
+    let cache = h.panicky_cache(doc);
+
+    let state = h.state.clone();
+    let caller =
+        tokio::spawn(async move { refresh_markdown_and_index_detached(&state, doc, None).await });
+
+    let join_error = caller.await.expect_err("the refresh panicked");
+    assert!(join_error.is_panic(), "not a panic: {join_error}");
+    assert_eq!(cache.panicked(), 1);
 }
