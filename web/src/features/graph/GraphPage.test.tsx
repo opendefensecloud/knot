@@ -185,6 +185,42 @@ describe("GraphPage", () => {
     expect(screen.getByRole("img", { name: "4 pages, 0 links" })).toBeTruthy();
   });
 
+  it("Show orphans hands focus to the Orphans switch instead of dropping it to the body", async () => {
+    stubFetch({ links: [] });
+    renderPage();
+    await screen.findByRole("img", { name: "4 pages, 0 links" });
+    fireEvent.click(screen.getByTestId("graph-orphans"));
+    const showOrphans = screen.getByRole("button", { name: copy.showOrphans });
+    showOrphans.focus();
+    fireEvent.click(showOrphans);
+    expect(screen.queryByRole("button", { name: copy.showOrphans })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId("graph-orphans"));
+  });
+
+  it("focus moves to the finder when the selection card holding it disappears", async () => {
+    stubFetch({ links: [["a", "b"]] });
+    renderPage();
+    await pickInFinder("Gamma");
+    const title = await screen.findByTestId("graph-selection-title");
+    title.focus();
+    expect(document.activeElement).toBe(title);
+    fireEvent.click(screen.getByTestId("graph-orphans"));
+    await waitFor(() => expect(screen.queryByTestId("graph-selection")).toBeNull());
+    expect(document.activeElement).toBe(screen.getByTestId("graph-find"));
+  });
+
+  it("a vanishing selection card leaves focus alone when it was elsewhere", async () => {
+    stubFetch({ links: [["a", "b"]] });
+    renderPage();
+    await pickInFinder("Gamma");
+    await screen.findByTestId("graph-selection");
+    const orphans = screen.getByTestId("graph-orphans");
+    orphans.focus();
+    fireEvent.click(orphans);
+    await waitFor(() => expect(screen.queryByTestId("graph-selection")).toBeNull());
+    expect(document.activeElement).toBe(orphans);
+  });
+
   it("no pages at all shows the no-pages copy", async () => {
     stubFetch({ docs: [], links: [] });
     renderPage();
@@ -259,5 +295,24 @@ describe("GraphPage", () => {
     fireEvent.focus(input);
     fireEvent.keyDown(input, { key: "Escape" });
     expect(input).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("the finder scrolls the highlighted option into view while arrowing", async () => {
+    const scrollIntoView = vi.fn();
+    Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value: scrollIntoView });
+    try {
+      stubFetch();
+      renderPage();
+      const input = await screen.findByTestId("graph-find");
+      fireEvent.focus(input);
+      scrollIntoView.mockClear();
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      const options = screen.getAllByTestId("graph-find-option");
+      await waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
+      expect(scrollIntoView.mock.contexts.at(-1)).toBe(options[1]);
+      expect(scrollIntoView).toHaveBeenLastCalledWith({ block: "nearest" });
+    } finally {
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
   });
 });

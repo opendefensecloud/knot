@@ -1,5 +1,5 @@
 import { Maximize2, Minus, Plus } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 
 import { useViewport } from "../../hooks/useViewport";
@@ -31,11 +31,13 @@ function Switch({
   checked,
   onChange,
   testId,
+  buttonRef,
 }: {
   label: string;
   checked: boolean;
   onChange: (next: boolean) => void;
   testId: string;
+  buttonRef?: Ref<HTMLButtonElement>;
 }) {
   const labelId = useId();
   return (
@@ -44,6 +46,7 @@ function Switch({
         {label}
       </span>
       <button
+        ref={buttonRef}
         type="button"
         role="switch"
         data-testid={testId}
@@ -81,6 +84,10 @@ function GraphMap({ graph }: { graph: Graph }) {
   const mobile = useViewport() === "mobile";
   const [showOrphans, setShowOrphans] = useState(true);
   const [showTree, setShowTree] = useState(false);
+  const orphansSwitchRef = useRef<HTMLButtonElement>(null);
+  const finderInputRef = useRef<HTMLInputElement>(null);
+  // Set when the selection card unmounts while it held keyboard focus.
+  const cardHadFocusRef = useRef(false);
 
   // `?focus=` is read once, when the map first shows; an id the graph does
   // not have is ignored.
@@ -124,6 +131,20 @@ function GraphMap({ graph }: { graph: Graph }) {
     canvasRef.current?.centreOn(id);
   }, []);
 
+  // Ref callback with cleanup: React runs it before the card leaves the DOM,
+  // while document.activeElement is still inside it.
+  const watchCardFocus = useCallback((card: HTMLElement | null) => {
+    if (!card) return;
+    return () => {
+      if (card.contains(document.activeElement)) cardHadFocusRef.current = true;
+    };
+  }, []);
+  useEffect(() => {
+    if (selectedNode !== null || !cardHadFocusRef.current) return;
+    cardHadFocusRef.current = false;
+    finderInputRef.current?.focus();
+  }, [selectedNode]);
+
   const hiddenOnlyOrphans = graph.nodes.length > 0 && visible.nodes.length === 0;
 
   return (
@@ -155,7 +176,11 @@ function GraphMap({ graph }: { graph: Graph }) {
               </p>
               <button
                 type="button"
-                onClick={() => setShowOrphans(true)}
+                onClick={() => {
+                  setShowOrphans(true);
+                  // This button unmounts: keep keyboard focus on the page.
+                  orphansSwitchRef.current?.focus();
+                }}
                 className="h-8 rounded border border-border bg-bg px-3 text-[13px] text-fg hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
               >
                 {copy.showOrphans}
@@ -166,8 +191,8 @@ function GraphMap({ graph }: { graph: Graph }) {
             data-testid="graph-controls"
             className={`absolute ${mobile ? "left-14" : "left-3"} right-3 top-3 z-10 flex w-fit ${mobile ? "max-w-[calc(100%-4.25rem)]" : "max-w-[calc(100%-1.5rem)]"} flex-wrap items-center gap-x-4 gap-y-2 rounded-md border border-border bg-surface p-2 shadow`}
           >
-            <PageFinder graph={visible} onPick={pickFromFinder} />
-            <Switch label={copy.orphans} checked={showOrphans} onChange={setShowOrphans} testId="graph-orphans" />
+            <PageFinder graph={visible} onPick={pickFromFinder} inputRef={finderInputRef} />
+            <Switch label={copy.orphans} checked={showOrphans} onChange={setShowOrphans} testId="graph-orphans" buttonRef={orphansSwitchRef} />
             <Switch label={copy.tree} checked={showTree} onChange={setShowTree} testId="graph-tree" />
             <div className="flex items-center gap-1">
               <button
@@ -201,6 +226,7 @@ function GraphMap({ graph }: { graph: Graph }) {
           </div>
           {selectedNode && (
             <aside
+              ref={watchCardFocus}
               data-testid="graph-selection"
               className="absolute bottom-3 right-3 z-10 max-h-[50%] w-64 max-w-[calc(100%-1.5rem)] overflow-y-auto rounded-md border border-border bg-surface p-3 shadow"
             >

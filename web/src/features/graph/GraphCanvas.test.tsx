@@ -207,7 +207,8 @@ describe("GraphCanvas", () => {
     });
   });
 
-  it("centreOn keeps the page centred while the layout is still moving", () => {
+  /** A canvas whose context records where each dot lands on screen. */
+  function recordDots() {
     const pending = queueFrames();
     vi.spyOn(HTMLCanvasElement.prototype, "clientWidth", "get").mockReturnValue(200);
     vi.spyOn(HTMLCanvasElement.prototype, "clientHeight", "get").mockReturnValue(100);
@@ -234,6 +235,11 @@ describe("GraphCanvas", () => {
       },
     );
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context as unknown as CanvasRenderingContext2D);
+    return { pending, screenOf };
+  }
+
+  it("centreOn keeps the page centred while the layout is still moving", () => {
+    const { pending, screenOf } = recordDots();
     const ref = createRef<GraphCanvasHandle>();
     renderCanvas({ ref });
     act(() => ref.current!.centreOn("a"));
@@ -242,6 +248,22 @@ describe("GraphCanvas", () => {
     const lastA = screenOf[screenOf.length - FIVE.nodes.length]!;
     expect(lastA.x).toBeCloseTo(100, 3);
     expect(lastA.y).toBeCloseTo(50, 3);
+  });
+
+  it.each([
+    ["fit", (handle: GraphCanvasHandle) => handle.fit()],
+    ["zoomBy", (handle: GraphCanvasHandle) => handle.zoomBy(0.5)],
+  ])("%s ends the follow of a centred page instead of being snapped back", (_name, press) => {
+    const { pending, screenOf } = recordDots();
+    const ref = createRef<GraphCanvasHandle>();
+    renderCanvas({ ref });
+    act(() => ref.current!.centreOn("a"));
+    act(() => press(ref.current!));
+    drain(pending);
+    // The layout keeps moving "a" after the press; the view must not chase it
+    // back to the centre.
+    const lastA = screenOf[screenOf.length - FIVE.nodes.length]!;
+    expect(Math.hypot(lastA.x - 100, lastA.y - 50)).toBeGreaterThan(0.5);
   });
 
   it("a dragged node stays pinned where it was dropped", () => {

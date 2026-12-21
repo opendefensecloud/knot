@@ -1,4 +1,4 @@
-import { useId, useMemo, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type Ref } from "react";
 
 import { pageLinkCandidates } from "../editor/pageLinkCandidates";
 import type { Graph } from "./buildGraph";
@@ -6,7 +6,15 @@ import { copy } from "./copy";
 
 /** A combobox over the graph's page titles, ranked as the `[[` picker ranks
  *  them. Same ARIA pattern as the member picker. */
-export function PageFinder({ graph, onPick }: { graph: Graph; onPick: (id: string) => void }) {
+export function PageFinder({
+  graph,
+  onPick,
+  inputRef,
+}: {
+  graph: Graph;
+  onPick: (id: string) => void;
+  inputRef?: Ref<HTMLInputElement>;
+}) {
   const listboxId = useId();
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
@@ -19,6 +27,13 @@ export function PageFinder({ graph, onPick }: { graph: Graph; onPick: (id: strin
   const candidates = useMemo(() => pageLinkCandidates(pages, query, null), [pages, query]);
   const activeIndex = Math.max(0, Math.min(highlightIndex, candidates.length - 1));
   const listShown = open && candidates.length > 0;
+
+  // Keep the highlighted option visible while arrowing through a long list.
+  const listRef = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    if (!listShown) return;
+    listRef.current?.children[activeIndex]?.scrollIntoView?.({ block: "nearest" });
+  }, [listShown, activeIndex]);
 
   const pick = (id: string) => {
     onPick(id);
@@ -51,6 +66,7 @@ export function PageFinder({ graph, onPick }: { graph: Graph; onPick: (id: strin
   return (
     <div className="relative min-w-[12rem] flex-1">
       <input
+        ref={inputRef}
         type="text"
         role="combobox"
         data-testid="graph-find"
@@ -79,7 +95,7 @@ export function PageFinder({ graph, onPick }: { graph: Graph; onPick: (id: strin
       {open && (
         <div className="absolute left-0 right-0 top-full z-20 mt-1 max-h-60 overflow-y-auto rounded-md border border-border bg-surface shadow-lg">
           {listShown ? (
-            <ul id={listboxId} role="listbox" aria-label={copy.find} className="m-0 list-none p-0">
+            <ul ref={listRef} id={listboxId} role="listbox" aria-label={copy.find} className="m-0 list-none p-0">
               {candidates.map((candidate, index) => (
                 <li
                   key={candidate.id}

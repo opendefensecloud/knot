@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 
 import { docsApi } from "../docs/docs.api";
 import { buildGraph, type Graph } from "./buildGraph";
@@ -42,6 +42,12 @@ export function useGraphData(): GraphData {
     [docs, links],
   );
 
+  // The last graph that was built. A later failed answer (a window-focus
+  // refetch, say) must not replace a usable map with the error screen.
+  const [lastGood, setLastGood] = useState<Graph | null>(null);
+  if (graph && graph !== lastGood) setLastGood(graph);
+  const shown = graph ?? lastGood;
+
   const failed =
     docsQuery.isError ||
     linksQuery.isError ||
@@ -55,11 +61,11 @@ export function useGraphData(): GraphData {
     void refetchLinks();
   };
 
+  if (shown) return { status: "ready", graph: shown, retry };
   const refetching = docsQuery.isFetching || linksQuery.isFetching;
-  // A failure stays visible only once the refetch has settled, so Retry and a
-  // reopened view show progress instead of the stale error.
+  // With nothing built yet, a failure stays visible only once the refetch has
+  // settled, so Retry and a reopened view show progress instead of the stale error.
   if (failed && refetching) return { status: "loading", graph: null, retry };
   if (failed) return { status: "error", graph: null, retry };
-  if (graph) return { status: "ready", graph, retry };
   return { status: "loading", graph: null, retry };
 }

@@ -309,10 +309,13 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(funct
       };
       return {
         zoomBy(factor) {
+          // The user is steering now: stop pulling the followed page to the centre.
+          followIdRef.current = null;
           const canvas = canvasRef.current;
           if (canvas && zoomRef.current) zoomRef.current.scaleBy(select(canvas), factor);
         },
         fit() {
+          followIdRef.current = null;
           const { width, height } = sizeRef.current;
           if (width === 0 || height === 0) return;
           let [minX, minY, maxX, maxY] = [Infinity, Infinity, -Infinity, -Infinity];

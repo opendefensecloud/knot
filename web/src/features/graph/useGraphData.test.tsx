@@ -163,6 +163,39 @@ describe("useGraphData", () => {
     );
   });
 
+  it("a failed focus refetch keeps the last good graph and never leaves ready", async () => {
+    let graphStatus = 200;
+    const fetchStub = stubFetch(() => graphStatus);
+    const client = newClient();
+    const seen: string[] = [];
+    const { result } = renderHook(
+      () => {
+        const data = useGraphData();
+        seen.push(data.status);
+        return data;
+      },
+      { wrapper: wrapperFor(client) },
+    );
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+    const firstGraph = result.current.graph;
+    const graphBefore = callsTo(fetchStub, "/api/graph");
+    seen.length = 0;
+    graphStatus = 500;
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await waitFor(() =>
+      expect(callsTo(fetchStub, "/api/graph")).toBeGreaterThan(graphBefore),
+    );
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(result.current.status).toBe("ready");
+    expect(result.current.graph?.nodes.map((node) => node.id)).toEqual(
+      firstGraph?.nodes.map((node) => node.id),
+    );
+    expect(seen.every((status) => status === "ready")).toBe(true);
+  });
+
   it("a malformed /api/graph body is an error", async () => {
     vi.stubGlobal(
       "fetch",
