@@ -127,3 +127,72 @@ async fn unknown_code_resolves_none() {
     assert!(f.links.resolve("Zz9Zz9Z").await.unwrap().is_none());
     assert!(f.links.find_for_doc(f.doc).await.unwrap().is_none());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resolve_many_returns_the_known_codes() {
+    let f = setup().await;
+    let second_doc = f
+        .docs
+        .create(f.ws, None, "Second", "z", f.user)
+        .await
+        .unwrap()
+        .id;
+    let first_code = f.links.get_or_create(f.doc, f.user).await.unwrap().code;
+    let second_code = f
+        .links
+        .get_or_create(second_doc, f.user)
+        .await
+        .unwrap()
+        .code;
+
+    let mut found = f
+        .links
+        .resolve_many(&[
+            first_code.clone(),
+            "zzzzzz2".to_string(),
+            second_code.clone(),
+            first_code.clone(),
+        ])
+        .await
+        .unwrap();
+    found.sort_by(|a, b| a.code.cmp(&b.code));
+
+    let mut expected = vec![(first_code, f.doc), (second_code, second_doc)];
+    expected.sort();
+    let actual: Vec<(String, Uuid)> = found.into_iter().map(|l| (l.code, l.doc_id)).collect();
+    assert_eq!(actual, expected);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resolve_many_matches_codes_exactly() {
+    let f = setup().await;
+    sqlx::query(
+        "INSERT INTO doc_short_links (code, doc_id, created_by) VALUES ('aB3cdE2', $1, $2)",
+    )
+    .bind(f.doc)
+    .bind(f.user)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+
+    let flipped = f
+        .links
+        .resolve_many(&["AB3CDE2".to_string(), "ab3cde2".to_string()])
+        .await
+        .unwrap();
+    assert!(flipped.is_empty(), "{flipped:?}");
+
+    let exact = f
+        .links
+        .resolve_many(&["aB3cdE2".to_string()])
+        .await
+        .unwrap();
+    assert_eq!(exact.len(), 1);
+    assert_eq!(exact[0].doc_id, f.doc);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resolve_many_of_nothing_is_empty() {
+    let f = setup().await;
+    assert!(f.links.resolve_many(&[]).await.unwrap().is_empty());
+}

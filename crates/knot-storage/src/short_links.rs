@@ -33,6 +33,10 @@ pub trait ShortLinkStore: Send + Sync {
     async fn find_for_doc(&self, doc_id: Uuid) -> Result<Option<ShortLink>>;
     /// The page a code names. No access check: callers check read access.
     async fn resolve(&self, code: &str) -> Result<Option<ShortLink>>;
+    /// The links the given codes name, one row per known code, in no
+    /// particular order. Unknown codes are left out; codes match exactly
+    /// (case-sensitive). No access check: callers check read access.
+    async fn resolve_many(&self, codes: &[String]) -> Result<Vec<ShortLink>>;
 }
 
 pub struct PgShortLinkStore {
@@ -100,6 +104,19 @@ impl ShortLinkStore for PgShortLinkStore {
         )
         .bind(code)
         .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    async fn resolve_many(&self, codes: &[String]) -> Result<Vec<ShortLink>> {
+        if codes.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(sqlx::query_as::<_, ShortLink>(
+            "SELECT code, doc_id, created_by, created_at FROM doc_short_links \
+             WHERE code = ANY($1)",
+        )
+        .bind(codes)
+        .fetch_all(&self.pool)
         .await?)
     }
 }
