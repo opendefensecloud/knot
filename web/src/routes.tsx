@@ -21,6 +21,7 @@ const TasksPage = lazy(() => import("./features/tasks/TasksPage"));
 const TemplatesPage = lazy(() => import("./features/docs/TemplatesPage"));
 const NotificationsPage = lazy(() => import("./features/notifications/NotificationsPage"));
 const ArchivePage = lazy(() => import("./features/docs/ArchivePage"));
+const GraphPage = lazy(() => import("./features/graph/GraphPage"));
 const AboutPage = lazy(() => import("./features/about/AboutPage"));
 
 function Lazy({ children }: { children: ReactNode }) {
@@ -77,6 +78,7 @@ export const router = createBrowserRouter([
           { path: "templates", element: <Lazy><TemplatesPage /></Lazy> },
           { path: "notifications", element: <Lazy><NotificationsPage /></Lazy> },
           { path: "archive", element: <Lazy><ArchivePage /></Lazy> },
+          { path: "graph", element: <Lazy><GraphPage /></Lazy> },
           { path: "about", element: <Lazy><AboutPage /></Lazy> },
           // After every fixed route: `/<code>` short links (see ShortLinkResolver).
           { path: ":code", element: <ShortLinkResolver /> },

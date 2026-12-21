@@ -1,4 +1,4 @@
-import { Archive, LayoutTemplate, Settings, Users } from "lucide-react";
+import { Archive, LayoutTemplate, Settings, Users, Waypoints } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
@@ -18,7 +18,7 @@ function IconLink({ to, label, testId, children }: { to: string; label: string; 
 
 /**
  * The sidebar's foot: who you are, the running version (links to About),
- * and the pages people open rarely: Templates, Archive (owners and editors;
+ * and the pages people open rarely: Templates, Graph, Archive (owners and editors;
  * viewers never see archived pages), Members, Settings. Sticky, so a tree
  * taller than the window doesn't carry it off the bottom.
  */
@@ -55,6 +55,9 @@ export function SidebarFooter() {
       <nav aria-label="Workspace" className="flex items-center gap-0.5 shrink-0">
         <IconLink to="/templates" label="Templates" testId="sidebar-templates">
           <LayoutTemplate size={15} aria-hidden />
+        </IconLink>
+        <IconLink to="/graph" label="Graph" testId="sidebar-graph">
+          <Waypoints size={15} aria-hidden />
         </IconLink>
         {canSeeArchive && (
           <IconLink to="/archive" label="Archive" testId="sidebar-archive">

@@ -2,6 +2,7 @@ import { useMemo } from "react";
 
 import { useUi } from "../../stores/ui";
 import type { Graph, GraphNode } from "./buildGraph";
+import { copy } from "./copy";
 
 export const GRAPH_PALETTE_SIZE = 8;
 export const LABEL_MAX = 32;
@@ -28,7 +29,7 @@ function characters(text: string): string[] {
  *  reads "Untitled". The limit applies to the title alone. */
 export function labelText(node: Pick<GraphNode, "title" | "icon">): string {
   const trimmed = node.title.trim();
-  const parts = characters(trimmed === "" ? "Untitled" : trimmed);
+  const parts = characters(trimmed === "" ? copy.untitled : trimmed);
   const title =
     parts.length > LABEL_MAX ? `${parts.slice(0, LABEL_MAX).join("").trimEnd()}…` : parts.join("");
   return node.icon ? `${node.icon} ${title}` : title;
