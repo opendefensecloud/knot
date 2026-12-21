@@ -117,7 +117,11 @@ test("a page address written before page links shows as a titled pill and counts
   const title = editor.locator(".knot-page-title");
   // The title comes from the doc list, which loads alongside the page.
   await expect(title).toHaveText("Beta", { timeout: 10_000 });
-  await expect(editor.locator(".knot-page-url-hidden")).toBeHidden();
+  // toBeHidden alone passes when nothing matches: the hidden address must
+  // be there, and hidden.
+  const hiddenAddress = editor.locator(".knot-page-url-hidden");
+  await expect(hiddenAddress).toHaveCount(1);
+  await expect(hiddenAddress).toBeHidden();
 
   // Edit mode (the suite's default).
   await title.click();
