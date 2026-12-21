@@ -362,6 +362,12 @@ pub(crate) async fn refresh_markdown_from(
 /// - A refresh that commits between this read and the room's apply, at a
 ///   seq above it (the editor's first update landing in those
 ///   milliseconds), skips the copy the same way.
+///
+/// The page is not always new: a workspace-import manifest that lists one
+/// doc id twice copies into a page the first entry already filled. The
+/// second copy claims the first content's seq and lands, except in the
+/// same-seq case above (the worker's refresh of the first content
+/// committing after it).
 pub async fn index_copied_tasks(state: &AppState, doc_id: Uuid, page: &knot_crdt::DocHandle) {
     if let (Some(tasks), Some(docs)) = (state.tasks.as_deref(), state.docs.as_deref()) {
         let copy = TaskIndex::Write(knot_storage::TaskWrite::Copy);

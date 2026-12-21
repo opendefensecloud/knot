@@ -14,7 +14,8 @@ use crate::updates_store::DOC_KEY_SHARE_SQL;
 pub struct IndexSeq(i64);
 
 impl IndexSeq {
-    /// For the first index write of a page that was just created (template, workspace import): 0.
+    /// The seq of a page with no stored update yet: 0. A copied page's task
+    /// write (template, workspace import) claims it when the page has none.
     pub const NEW_PAGE: IndexSeq = IndexSeq(0);
 
     /// The guard seq of a refresh that rendered the page at `update_seq`.

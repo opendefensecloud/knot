@@ -584,9 +584,10 @@ async fn links_and_tasks_of_one_refresh_both_apply() {
     assert_eq!(task_texts(&store, doc_id).await, [(0, "task".to_owned())]);
 }
 
-/// A copied page's tasks are written at `NEW_PAGE` (0), which may come
-/// right after the empty page's own refresh at 0 wrote its links: they
-/// still land. Once a refresh of a later seq has written, they don't.
+/// The tasks of a copied page with no stored update yet are written at
+/// `NEW_PAGE` (0), which may come right after the empty page's own refresh
+/// at 0 wrote its links: they still land. Once a refresh of a later seq has
+/// written, they don't.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_page_write_applies_until_a_refresh_writes() {
     let (pool, store, ws_id, doc_id, _) = setup_with_pool().await;
