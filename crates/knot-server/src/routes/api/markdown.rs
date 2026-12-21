@@ -25,12 +25,26 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
+use std::time::Duration;
+
 use knot_crdt::{Engine, YrsEngine};
+use knot_storage::{IndexSeq, IndexWrite};
+use tracing::Instrument;
 use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::{AuthContext, EffectiveDocRole};
 use crate::http_error::json_err;
+
+/// Detached refreshes ([`refresh_markdown_and_index_detached`]) one server
+/// process runs at once. `TimeoutLayer` doesn't bound them, so this does:
+/// under load, a request that finds every permit taken refreshes in its own
+/// future instead of piling up another refresh that outlives it.
+pub const MAX_DETACHED_REFRESHES: usize = 8;
+/// How long a detached refresh may run before it is given up. A refresh
+/// that waits on a room that stopped answering, or on a pool that hands out
+/// no connection, would otherwise hold its permit forever.
+pub const DETACHED_REFRESH_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Errors `refresh_markdown_and_index` can return. Distinguishing the
 /// kinds lets callers decide whether to surface them: the export
@@ -49,6 +63,10 @@ pub enum RefreshError {
     Serialise(String),
     #[error("reading stored state: {0}")]
     Storage(String),
+    /// The detached refresh did not finish: it ran past
+    /// [`DETACHED_REFRESH_TIMEOUT`], or the runtime cancelled it (shutdown).
+    #[error("refresh task cancelled for {0}")]
+    Cancelled(Uuid),
 }
 
 /// Why [`current_snapshot`] could not copy a page's state, and why
@@ -199,6 +217,10 @@ async fn room_snapshot(
 /// task indexer so a fresh `task_assigned` notification can name an actor
 /// and self-assignment can be suppressed. Pass `None` when the caller has
 /// no edit to attribute (e.g. a plain export) or genuinely doesn't know.
+///
+/// An HTTP handler calls [`refresh_markdown_and_index_detached`] instead:
+/// a future dropped with its request (client gone, `TimeoutLayer`) would
+/// stop this one between its cache write and its index writes.
 pub async fn refresh_markdown_and_index(
     state: &AppState,
     doc_id: Uuid,
@@ -210,6 +232,67 @@ pub async fn refresh_markdown_and_index(
         TaskIndex::Write(knot_storage::TaskWrite::Edit(actor_id)),
     )
     .await
+}
+
+/// [`refresh_markdown_and_index`] in a task of its own, awaited: dropping the
+/// caller (client gone, `TimeoutLayer`) no longer cuts the refresh off between
+/// its cache write and its index writes. A panic in it resumes in the caller.
+///
+/// At most [`MAX_DETACHED_REFRESHES`] run at once
+/// (`AppState::detached_refresh_permits`). The permit is taken in the
+/// caller's future without waiting, and the task holds it until it ends; it
+/// gives up with [`RefreshError::Cancelled`] after
+/// `AppState::detached_refresh_timeout`. A caller that finds every permit
+/// taken, say by reads of a page whose room stopped answering, runs the
+/// refresh in its own future instead, as before refreshes were detached:
+/// it doesn't queue behind the stuck ones, the request's own timeout bounds
+/// it, and nothing outlives the request. Either way, the reindex sweep
+/// re-does the index writes a refresh that was cut off left undone.
+pub async fn refresh_markdown_and_index_detached(
+    state: &AppState,
+    doc_id: Uuid,
+    actor_id: Option<Uuid>,
+) -> Result<String, RefreshError> {
+    let permit = match state.detached_refresh_permits.clone().try_acquire_owned() {
+        Ok(permit) => permit,
+        Err(tokio::sync::TryAcquireError::NoPermits) => {
+            tracing::debug!(
+                %doc_id,
+                "every detached refresh permit is taken; refreshing in the request"
+            );
+            return refresh_markdown_and_index(state, doc_id, actor_id).await;
+        }
+        // The semaphore is never closed; a closed one would refuse every refresh.
+        Err(tokio::sync::TryAcquireError::Closed) => return Err(RefreshError::Cancelled(doc_id)),
+    };
+    let detached_state = state.clone();
+    let timeout = state.detached_refresh_timeout;
+    let refresh = tokio::spawn(
+        async move {
+            let refreshed = tokio::time::timeout(
+                timeout,
+                refresh_markdown_and_index(&detached_state, doc_id, actor_id),
+            )
+            .await;
+            drop(permit);
+            refreshed.unwrap_or_else(|_| {
+                tracing::warn!(
+                    %doc_id,
+                    ?timeout,
+                    "detached markdown refresh timed out; the reindex sweep re-does it"
+                );
+                Err(RefreshError::Cancelled(doc_id))
+            })
+        }
+        .in_current_span(),
+    );
+    match refresh.await {
+        Ok(refreshed) => refreshed,
+        Err(join_error) if join_error.is_panic() => {
+            std::panic::resume_unwind(join_error.into_panic())
+        }
+        Err(_) => Err(RefreshError::Cancelled(doc_id)),
+    }
 }
 
 /// Export the doc to markdown WITHOUT re-running the task indexer.
@@ -261,14 +344,56 @@ pub(crate) async fn refresh_markdown_from(
 /// to the room (from-template, workspace import), so they arrive assigned
 /// without notifying anyone: the reindex that follows the room's update
 /// finds them already recorded. Best effort; failures are logged.
-pub(crate) async fn index_copied_tasks(
-    state: &AppState,
-    doc_id: Uuid,
-    page: &knot_crdt::DocHandle,
-) {
+///
+/// The write claims the page's latest stored seq ([`copied_tasks_seq`]), not
+/// 0. The page was just created, but it can already have been refreshed at a
+/// later seq while it was empty: a teammate who opens it makes the editor
+/// store a first paragraph, and the worker refreshes it. At that seq the copy
+/// still lands; at 0 it would be skipped, and the refresh after the content
+/// arrives would then notify every assignee of a copied task.
+///
+/// Two cases are left (see the outcome doc's Deferred list):
+/// - A refresh of the empty page at the *same* seq that commits after the
+///   copy still deletes the copied rows (`<=`): a sweep pass that boots the
+///   empty page at 0 while an import copies into it, or a refresh at the
+///   editor's seq that has rendered but not yet written. The content's own
+///   refresh then notifies the assignees. Only a copy taken after the room
+///   applied the content, at its seq, would close this.
+/// - A refresh that commits between this read and the room's apply, at a
+///   seq above it (the editor's first update landing in those
+///   milliseconds), skips the copy the same way.
+///
+/// The page is not always new: a workspace-import manifest that lists one
+/// doc id twice copies into a page the first entry already filled. The
+/// second copy claims the first content's seq and lands, except in the
+/// same-seq case above (the worker's refresh of the first content
+/// committing after it).
+pub async fn index_copied_tasks(state: &AppState, doc_id: Uuid, page: &knot_crdt::DocHandle) {
     if let (Some(tasks), Some(docs)) = (state.tasks.as_deref(), state.docs.as_deref()) {
         let copy = TaskIndex::Write(knot_storage::TaskWrite::Copy);
-        index_tasks(tasks, docs, doc_id, page, copy).await;
+        let seq = copied_tasks_seq(state, doc_id).await;
+        index_tasks(tasks, docs, doc_id, page, copy, seq).await;
+    }
+}
+
+/// The seq a copied page's task write claims: the page's latest stored
+/// `doc_updates.seq`, which no refresh of the page so far can be ahead of,
+/// or [`IndexSeq::NEW_PAGE`] (0) for a page with no update yet. When the
+/// seq can't be read, 0: the copy then lands unless a refresh already wrote.
+async fn copied_tasks_seq(state: &AppState, doc_id: Uuid) -> IndexSeq {
+    use knot_storage::UpdatesStore as _;
+    let Some(pool) = state.pool.as_ref() else {
+        return IndexSeq::NEW_PAGE;
+    };
+    match knot_storage::PgUpdatesStore::new(pool.clone())
+        .max_seq(doc_id)
+        .await
+    {
+        Ok(latest_seq) => IndexSeq::from_update_seq(latest_seq),
+        Err(e) => {
+            tracing::warn!(error=?e, %doc_id, "copied tasks: reading the page's seq failed");
+            IndexSeq::NEW_PAGE
+        }
     }
 }
 
@@ -321,9 +446,12 @@ async fn render_and_index(
     if !newest || task_index == TaskIndex::Skip {
         return Ok(text);
     }
-    let links_ok = index_links(state, doc_id, &text).await;
+    let index_seq = IndexSeq::from_update_seq(seq);
+    let links_ok = index_links(state, doc_id, &text, index_seq).await;
     let tasks_ok = match (state.tasks.as_deref(), state.docs.as_deref()) {
-        (Some(tasks), Some(docs)) => index_tasks(tasks, docs, doc_id, transient, task_index).await,
+        (Some(tasks), Some(docs)) => {
+            index_tasks(tasks, docs, doc_id, transient, task_index, index_seq).await
+        }
         _ => true,
     };
     // When the task rows or the links weren't written, the row says the
@@ -338,18 +466,19 @@ async fn render_and_index(
     Ok(text)
 }
 
-/// Write the page's outgoing page links, read from its Markdown `markdown`.
-/// Returns whether they were written (true when there is no link store);
-/// failures are logged.
-async fn index_links(state: &AppState, doc_id: Uuid, markdown: &str) -> bool {
+/// Write the page's outgoing page links, read from its Markdown `markdown`,
+/// its render at `seq`. Returns false only when the write failed (logged):
+/// a write skipped because a later refresh had already written the links,
+/// or because the page is gone, is true, and so is having no link store.
+async fn index_links(state: &AppState, doc_id: Uuid, markdown: &str, seq: IndexSeq) -> bool {
     let (Some(links), Some(docs)) = (state.links.as_deref(), state.docs.as_deref()) else {
         return true;
     };
     let workspace_id = match docs.get(doc_id).await {
         Ok(Some(doc)) => doc.workspace_id,
         Ok(None) => {
-            tracing::warn!(%doc_id, "link reindex: doc not found");
-            return false;
+            tracing::debug!(%doc_id, "link reindex skipped: the page is gone");
+            return true;
         }
         Err(e) => {
             tracing::warn!(error=?e, %doc_id, "link reindex: doc lookup failed");
@@ -357,8 +486,14 @@ async fn index_links(state: &AppState, doc_id: Uuid, markdown: &str) -> bool {
         }
     };
     let targets = knot_markdown::links::doc_link_targets(markdown);
-    match links.replace_for_doc(workspace_id, doc_id, &targets).await {
-        Ok(()) => true,
+    match links
+        .replace_for_doc(workspace_id, doc_id, &targets, seq)
+        .await
+    {
+        Ok(outcome) => {
+            record_index_write(doc_id, "links", seq, outcome);
+            true
+        }
         Err(e) => {
             tracing::warn!(error=?e, %doc_id, "link reindex failed");
             false
@@ -366,14 +501,39 @@ async fn index_links(state: &AppState, doc_id: Uuid, markdown: &str) -> bool {
     }
 }
 
-/// Write the page's task rows, read from `page`, as `task_index` says.
-/// Returns whether they were written; failures are logged.
+/// Counts and logs an index write (`index`: `"links"` or `"tasks"`) that a
+/// refresh of a later seq had got ahead of, so a guard that skipped writes
+/// all the time would show. A page gone mid-refresh is only logged; a write
+/// that went through is the normal case.
+fn record_index_write(doc_id: Uuid, index: &'static str, seq: IndexSeq, outcome: IndexWrite) {
+    match outcome {
+        IndexWrite::Written => {}
+        IndexWrite::Skipped => {
+            metrics::counter!("knot_index_writes_skipped_total", "index" => index).increment(1);
+            tracing::debug!(
+                %doc_id,
+                index,
+                seq = seq.get(),
+                "index write skipped: a later refresh already wrote it"
+            );
+        }
+        IndexWrite::PageGone => {
+            tracing::debug!(%doc_id, index, "index write skipped: the page is gone");
+        }
+    }
+}
+
+/// Write the page's task rows, read from `page`, its state at `seq`, as
+/// `task_index` says. Returns false when the write failed (logged) or
+/// `task_index` is `Skip`: a write skipped because a later refresh had
+/// already written the tasks, or because the page is gone, is true.
 async fn index_tasks(
     tasks: &dyn knot_storage::TaskStore,
     docs: &dyn knot_storage::DocStore,
     doc_id: Uuid,
     page: &knot_crdt::DocHandle,
     task_index: TaskIndex,
+    seq: IndexSeq,
 ) -> bool {
     // From the page itself, so that listing index k is the item the
     // `/tasks` toggle with index k flips (spec A11, A12).
@@ -391,8 +551,8 @@ async fn index_tasks(
     let workspace_id = match docs.get(doc_id).await {
         Ok(Some(doc)) => doc.workspace_id,
         Ok(None) => {
-            tracing::warn!(%doc_id, "task reindex: doc not found");
-            return false;
+            tracing::debug!(%doc_id, "task reindex skipped: the page is gone");
+            return true;
         }
         Err(e) => {
             tracing::warn!(error=?e, %doc_id, "task reindex: doc lookup failed");
@@ -402,18 +562,21 @@ async fn index_tasks(
     let written = match task_index {
         TaskIndex::Quiet => {
             tasks
-                .sync_for_doc_quiet(workspace_id, doc_id, &inputs)
+                .sync_for_doc_quiet(workspace_id, doc_id, &inputs, seq)
                 .await
         }
         TaskIndex::Write(write) => {
             tasks
-                .upsert_for_doc(workspace_id, doc_id, &inputs, write)
+                .upsert_for_doc(workspace_id, doc_id, &inputs, write, seq)
                 .await
         }
         TaskIndex::Skip => return false,
     };
     match written {
-        Ok(()) => true,
+        Ok(outcome) => {
+            record_index_write(doc_id, "tasks", seq, outcome);
+            true
+        }
         Err(e) => {
             tracing::warn!(error=?e, %doc_id, "task reindex failed");
             false
@@ -472,7 +635,7 @@ pub(super) async fn export_inline(
     }
     // A plain export doesn't edit the doc, so there's no actor to
     // attribute a `task_assigned` notification to.
-    let text = match refresh_markdown_and_index(&state, doc_id, None).await {
+    let text = match refresh_markdown_and_index_detached(&state, doc_id, None).await {
         Ok(t) => t,
         Err(e) => {
             tracing::error!(error=?e, %doc_id, "md export refresh");
@@ -611,7 +774,7 @@ pub(super) async fn import_inline(
 
     match applied {
         Ok(_seq) => {
-            let _ = refresh_markdown_and_index(&state, doc_id, Some(ctx.user_id)).await;
+            let _ = refresh_markdown_and_index_detached(&state, doc_id, Some(ctx.user_id)).await;
             StatusCode::NO_CONTENT.into_response()
         }
         Err(e) => {
@@ -645,11 +808,12 @@ mod tests {
         }
     }
 
-    /// Remembers the name of every counter registered with it, and adds up
-    /// what they count.
+    /// Remembers the name and the labels of every counter registered with
+    /// it, and adds up what they count.
     #[derive(Default)]
     struct Counters {
         names: Mutex<Vec<String>>,
+        labels: Mutex<Vec<Vec<(String, String)>>>,
         total: Arc<Total>,
     }
 
@@ -681,6 +845,11 @@ mod tests {
             _: &metrics::Metadata<'_>,
         ) -> metrics::Counter {
             self.names.lock().unwrap().push(key.name().to_owned());
+            self.labels.lock().unwrap().push(
+                key.labels()
+                    .map(|label| (label.key().to_owned(), label.value().to_owned()))
+                    .collect(),
+            );
             metrics::Counter::from_arc(self.total.clone())
         }
         fn register_gauge(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
@@ -705,6 +874,35 @@ mod tests {
         assert_eq!(
             *counters.names.lock().unwrap(),
             ["knot_markdown_unknown_nodes_total"]
+        );
+        assert_eq!(counters.total.0.load(Ordering::Relaxed), 2);
+    }
+
+    /// Only a write that a later refresh got ahead of counts, labelled with
+    /// its index: a written one is the normal case, and a page purged
+    /// mid-refresh is no guard skip.
+    #[test]
+    fn a_skipped_index_write_is_counted_and_nothing_else_is() {
+        let counters = Counters::default();
+        let index_seq = IndexSeq::from_update_seq(5);
+        metrics::with_local_recorder(&counters, || {
+            for index in ["links", "tasks"] {
+                record_index_write(Uuid::nil(), index, index_seq, IndexWrite::Written);
+                record_index_write(Uuid::nil(), index, index_seq, IndexWrite::PageGone);
+                record_index_write(Uuid::nil(), index, index_seq, IndexWrite::Skipped);
+            }
+        });
+        assert_eq!(
+            *counters.names.lock().unwrap(),
+            [
+                "knot_index_writes_skipped_total",
+                "knot_index_writes_skipped_total"
+            ]
+        );
+        let index_label = |index: &str| vec![("index".to_owned(), index.to_owned())];
+        assert_eq!(
+            *counters.labels.lock().unwrap(),
+            [index_label("links"), index_label("tasks")]
         );
         assert_eq!(counters.total.0.load(Ordering::Relaxed), 2);
     }

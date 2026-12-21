@@ -10,6 +10,7 @@ pub mod doc_store;
 pub mod duplicate;
 pub mod favorites;
 pub mod grant_store;
+pub mod index_seq;
 pub mod invalidations;
 pub mod lexorank;
 pub mod links;
@@ -46,6 +47,7 @@ pub use favorites::{
     AddOutcome, FAVORITES_LIMIT, Favorite, FavoriteStore, FavoriteStoreError, PgFavoriteStore,
 };
 pub use grant_store::{ChainNode, Grant, GrantStore, GrantStoreError, PgGrantStore};
+pub use index_seq::{IndexKind, IndexSeq, IndexWrite};
 pub use links::{LinkStore, LinkStoreError, PgLinkStore};
 pub use markdown_cache::{
     MarkdownCacheEntry, MarkdownCacheError, MarkdownCacheStore, PgMarkdownCache,

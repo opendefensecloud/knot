@@ -22,9 +22,9 @@ use knot_server::duplicate::{
 };
 use knot_server::{AppState, router_with_state};
 use knot_storage::{
-    AssignedTask, BlobStore, BlobStoreError, DocStore, DocTask, DocTaskInput, PgDocStore,
-    PgSnapshotStore, PgUpdatesStore, SnapshotStore, TaskStore, TaskStoreError, TaskWrite,
-    UpdatesStore, WorkspaceRole,
+    AssignedTask, BlobStore, BlobStoreError, DocStore, DocTask, DocTaskInput, IndexSeq, IndexWrite,
+    PgDocStore, PgSnapshotStore, PgUpdatesStore, SnapshotStore, TaskStore, TaskStoreError,
+    TaskWrite, UpdatesStore, WorkspaceRole,
 };
 use serde_json::{Value, json};
 use tokio::sync::{Notify, Semaphore};
@@ -980,14 +980,15 @@ impl TaskStore for GatedTasks {
         doc_id: Uuid,
         items: &[DocTaskInput],
         write: TaskWrite,
-    ) -> Result<(), TaskStoreError> {
+        seq: IndexSeq,
+    ) -> Result<IndexWrite, TaskStoreError> {
         if self.armed.load(Ordering::SeqCst) {
             self.entered.notify_one();
             // Given back at once, so one opening lets every writer through.
             drop(self.open.acquire().await);
         }
         self.inner
-            .upsert_for_doc(workspace_id, doc_id, items, write)
+            .upsert_for_doc(workspace_id, doc_id, items, write, seq)
             .await
     }
 
@@ -996,9 +997,10 @@ impl TaskStore for GatedTasks {
         workspace_id: Uuid,
         doc_id: Uuid,
         items: &[DocTaskInput],
-    ) -> Result<(), TaskStoreError> {
+        seq: IndexSeq,
+    ) -> Result<IndexWrite, TaskStoreError> {
         self.inner
-            .sync_for_doc_quiet(workspace_id, doc_id, items)
+            .sync_for_doc_quiet(workspace_id, doc_id, items, seq)
             .await
     }
 

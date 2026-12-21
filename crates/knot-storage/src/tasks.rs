@@ -1,12 +1,17 @@
 //! Task index for Plan 31's workspace todo view. Tasks are derived from the
 //! markdown-cache contents of each doc — every time the cache refreshes, the
-//! indexer re-extracts task items and calls `upsert_for_doc`.
+//! indexer re-extracts task items and calls `upsert_for_doc` with the seq it
+//! rendered. The `tasks_seq` column of the page's guard row (`index_seq`),
+//! a row its link writes share, makes a refresh that finishes after a newer
+//! one write nothing.
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use thiserror::Error;
 use uuid::Uuid;
+
+use crate::index_seq::{IndexKind, IndexSeq, IndexWrite, claim_index_write};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DocTask {
@@ -66,9 +71,19 @@ pub type Result<T> = std::result::Result<T, TaskStoreError>;
 
 #[async_trait]
 pub trait TaskStore: Send + Sync + 'static {
-    /// Replace the task set for `doc_id` with `items`. Rows that fell out
-    /// of the new set are deleted. `completed_at` is preserved across
-    /// re-indexing when the checked status doesn't change.
+    /// Replace the task set for `doc_id` with `items`, those of its render
+    /// at `seq`. Rows that fell out of the new set are deleted.
+    /// `completed_at` is preserved across re-indexing when the checked
+    /// status doesn't change.
+    ///
+    /// Claims the `tasks_seq` column of the page's guard row first, as
+    /// `LinkStore::replace_for_doc` claims `links_seq`, in one transaction
+    /// with the write: `Skipped` when a refresh of a later seq already wrote
+    /// the page's tasks, `PageGone` when the page no longer exists. Either
+    /// way nothing is written and nobody is notified. A write at the seq
+    /// `tasks_seq` already holds is written again. The links write doesn't
+    /// move `tasks_seq`, so the links and the tasks of one refresh both
+    /// land.
     ///
     /// On a [`TaskWrite::Edit`], an open task assigned to someone who
     /// wasn't assigned it before notifies them (`task_assigned`);
@@ -89,18 +104,21 @@ pub trait TaskStore: Send + Sync + 'static {
         doc_id: Uuid,
         items: &[DocTaskInput],
         write: TaskWrite,
-    ) -> Result<()>;
+        seq: IndexSeq,
+    ) -> Result<IndexWrite>;
 
     /// [`upsert_for_doc`](Self::upsert_for_doc) for a refresh that isn't an
     /// edit: it inserts, updates and deletes only the rows whose values
     /// change, so a row that stays the same keeps its `updated_at` and
     /// `/tasks` (newest first) doesn't reshuffle. It notifies nobody.
+    /// Guarded by `seq` as `upsert_for_doc` is.
     async fn sync_for_doc_quiet(
         &self,
         workspace_id: Uuid,
         doc_id: Uuid,
         items: &[DocTaskInput],
-    ) -> Result<()>;
+        seq: IndexSeq,
+    ) -> Result<IndexWrite>;
 
     /// A user's open tasks across the workspace (all of them with
     /// `include_completed`), with their docs' titles. Tasks in archived docs
@@ -126,9 +144,9 @@ impl PgTaskStore {
         Self { pool }
     }
 
-    /// Replace the task set for `doc_id` with `items`, notifying as `write`
-    /// says. With `quiet`, a row whose values stay the same is left as it
-    /// is.
+    /// Replace the task set for `doc_id` with `items`, those of its render
+    /// at `seq`, notifying as `write` says. With `quiet`, a row whose values
+    /// stay the same is left as it is.
     async fn write_for_doc(
         &self,
         workspace_id: Uuid,
@@ -136,8 +154,14 @@ impl PgTaskStore {
         items: &[DocTaskInput],
         write: TaskWrite,
         quiet: bool,
-    ) -> Result<()> {
+        seq: IndexSeq,
+    ) -> Result<IndexWrite> {
         let mut tx = crate::begin(&self.pool).await?;
+        let claimed = claim_index_write(&mut tx, doc_id, IndexKind::Tasks, seq).await?;
+        if claimed != IndexWrite::Written {
+            // Nothing written and nobody notified: dropping `tx` rolls it back.
+            return Ok(claimed);
+        }
 
         // Who was assigned what before this write, to tell a new assignment
         // from one that moved, was edited or was reopened.
@@ -221,7 +245,7 @@ impl PgTaskStore {
         }
 
         tx.commit().await?;
-        Ok(())
+        Ok(IndexWrite::Written)
     }
 }
 
@@ -237,8 +261,9 @@ impl TaskStore for PgTaskStore {
         doc_id: Uuid,
         items: &[DocTaskInput],
         write: TaskWrite,
-    ) -> Result<()> {
-        self.write_for_doc(workspace_id, doc_id, items, write, false)
+        seq: IndexSeq,
+    ) -> Result<IndexWrite> {
+        self.write_for_doc(workspace_id, doc_id, items, write, false, seq)
             .await
     }
 
@@ -247,8 +272,9 @@ impl TaskStore for PgTaskStore {
         workspace_id: Uuid,
         doc_id: Uuid,
         items: &[DocTaskInput],
-    ) -> Result<()> {
-        self.write_for_doc(workspace_id, doc_id, items, TaskWrite::Copy, true)
+        seq: IndexSeq,
+    ) -> Result<IndexWrite> {
+        self.write_for_doc(workspace_id, doc_id, items, TaskWrite::Copy, true, seq)
             .await
     }
 

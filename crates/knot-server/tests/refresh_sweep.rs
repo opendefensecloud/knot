@@ -7,23 +7,32 @@
 //! A refresh that doesn't write a page's task rows leaves the page stale, so
 //! the sweep refreshes it in full later.
 
+use std::io::Write;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
 use chrono::{DateTime, Utc};
+use knot_auth::Hasher;
 use knot_crdt::{Rooms, SnapshotPolicy, YrsEngine};
 use knot_markdown::RENDERER_VERSION;
-use knot_server::AppState;
-use knot_server::routes::api::markdown::{export_markdown_only, refresh_markdown_and_index};
-use knot_storage::{
-    AssignedTask, DocTask, DocTaskInput, LinkStore, LinkStoreError, MarkdownCacheEntry,
-    MarkdownCacheError, MarkdownCacheStore, PgLinkStore, PgMarkdownCache, PgSnapshotStore,
-    PgTaskStore, PgUpdatesStore, SnapshotStore, TaskStore, TaskStoreError, TaskWrite, UpdatesStore,
-    WorkspaceRole,
+use knot_server::routes::api::markdown::{
+    MAX_DETACHED_REFRESHES, RefreshError, export_markdown_only, index_copied_tasks,
+    refresh_markdown_and_index, refresh_markdown_and_index_detached,
 };
+use knot_server::{AppState, router_with_state};
+use knot_storage::{
+    AssignedTask, DocTask, DocTaskInput, IndexKind, IndexSeq, IndexWrite, LinkStore,
+    LinkStoreError, MarkdownCacheEntry, MarkdownCacheError, MarkdownCacheStore, PgLinkStore,
+    PgMarkdownCache, PgSnapshotStore, PgTaskStore, PgUpdatesStore, SnapshotStore, TaskStore,
+    TaskStoreError, TaskWrite, UpdateSource, UpdatesStore, WorkspaceRole,
+};
+use serde_json::json;
 use sqlx::PgPool;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, Semaphore, mpsc};
+use tower::ServiceExt;
 use uuid::Uuid;
 
 /// How long a test waits for the sweep. Its first pass starts at once and
@@ -38,6 +47,19 @@ const NESTED_CHECKLIST: &str = "- [ ] a\n  - [x] b\n    - [ ] c\n";
 
 /// The version a stale row carries.
 const STALE: i32 = knot_storage::STALE_RENDERER_VERSION;
+
+/// The guard seq of a task write that no refresh of its page precedes.
+const SEQ_ZERO: IndexSeq = IndexSeq::from_update_seq(0);
+
+/// The harness user's login, for the tests that go through the router.
+const EMAIL: &str = "alice@example.com";
+const PASSWORD: &str = "hunter22hunter22";
+
+/// A logged-in session: its cookie header and CSRF token.
+struct Session {
+    cookie: String,
+    csrf: String,
+}
 
 /// The server state and rooms of `tasks_live_reindex.rs`, with pages that are
 /// only in storage: no room has loaded them.
@@ -57,6 +79,9 @@ impl Harness {
         let db = knot_test_support::fresh_db().await;
         let pool = db.pool.clone();
         let mut state = AppState::with_pool(pool.clone());
+        state.hasher = Arc::new(Hasher::fast_for_tests());
+        state.session_key = b"test-key-32-bytes-aaaaaaaaaaaaaa".to_vec();
+        let password_hash = state.hasher.hash(PASSWORD).unwrap();
         let ws = state
             .workspaces
             .as_ref()
@@ -68,7 +93,7 @@ impl Harness {
             .users
             .as_ref()
             .unwrap()
-            .create_local("alice@example.com", "Alice", "$h$")
+            .create_local(EMAIL, "Alice", &password_hash)
             .await
             .unwrap();
         state
@@ -185,8 +210,68 @@ impl Harness {
         .unwrap();
     }
 
+    /// A guard row at `seq` for both indexes, as a refresh that indexed
+    /// `doc`'s links and tasks at `seq` leaves.
+    async fn seed_index_seq(&self, doc: Uuid, seq: i64) {
+        sqlx::query(
+            "INSERT INTO doc_index_seqs (doc_id, links_seq, tasks_seq) VALUES ($1, $2, $2)
+             ON CONFLICT (doc_id) DO UPDATE
+                 SET links_seq = EXCLUDED.links_seq, tasks_seq = EXCLUDED.tasks_seq",
+        )
+        .bind(doc)
+        .bind(seq)
+        .execute(self.pool())
+        .await
+        .unwrap();
+    }
+
+    /// The seq `doc`'s guard row holds for `index`, if the row exists and
+    /// that index was written under the guard.
+    async fn index_seq(&self, doc: Uuid, index: IndexKind) -> Option<i64> {
+        sqlx::query_scalar::<_, Option<i64>>(sqlx::AssertSqlSafe(format!(
+            "SELECT {} FROM doc_index_seqs WHERE doc_id = $1",
+            index.column()
+        )))
+        .bind(doc)
+        .fetch_optional(self.pool())
+        .await
+        .unwrap()
+        .flatten()
+    }
+
+    /// Waits until both of `doc`'s guard columns hold `seq`: its links and
+    /// its tasks are written. They are written after the cache row, each in
+    /// a transaction of its own, so a current cache row or the links alone
+    /// don't mean the tasks are written yet.
+    async fn wait_until_indexed(&self, doc: Uuid, seq: i64) {
+        let deadline = tokio::time::Instant::now() + DEADLINE;
+        loop {
+            let links_seq = self.index_seq(doc, IndexKind::Links).await;
+            let tasks_seq = self.index_seq(doc, IndexKind::Tasks).await;
+            if links_seq == Some(seq) && tasks_seq == Some(seq) {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{doc} is not indexed at {seq}: links at {links_seq:?}, tasks at {tasks_seq:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// The live pages the sweep's next pass would refresh.
+    async fn stale_ids(&self) -> Vec<Uuid> {
+        self.state
+            .markdown_cache
+            .as_ref()
+            .unwrap()
+            .stale_ids(RENDERER_VERSION, None, 10)
+            .await
+            .unwrap()
+    }
+
     /// The page's task rows as the edit path writes them, last written
-    /// `LONG_AGO`.
+    /// `LONG_AGO`. At `SEQ_ZERO`: callers seed before any refresh of `doc`.
     async fn seed_tasks(&self, doc: Uuid, tasks: &[(i32, &str, bool)]) {
         let inputs: Vec<DocTaskInput> = tasks
             .iter()
@@ -198,7 +283,7 @@ impl Harness {
             })
             .collect();
         PgTaskStore::new(self.pool().clone())
-            .upsert_for_doc(self.ws, doc, &inputs, TaskWrite::Edit(None))
+            .upsert_for_doc(self.ws, doc, &inputs, TaskWrite::Edit(None), SEQ_ZERO)
             .await
             .unwrap();
         sqlx::query(
@@ -267,12 +352,92 @@ impl Harness {
         links
     }
 
+    /// Replaces the link store with one that holds the next link write
+    /// until it is opened. Call before copying the state.
+    fn gated_links(&mut self) -> Arc<GatedLinks> {
+        let links = Arc::new(GatedLinks {
+            inner: PgLinkStore::new(self.pool().clone()),
+            armed: AtomicBool::new(true),
+            entered: Notify::new(),
+            open: Semaphore::new(0),
+        });
+        self.state.links = Some(links.clone());
+        links
+    }
+
+    /// Replaces `doc`'s content with `md` through its room, as a Markdown
+    /// import does, and returns the seq of that edit.
+    async fn replace_content(&self, doc: Uuid, md: &str) -> i64 {
+        let room = self.rooms.acquire(doc).await.unwrap();
+        let (_, update_bytes) = knot_markdown::from_markdown::parse(md).unwrap();
+        let (reply, replied) = tokio::sync::oneshot::channel();
+        room.tx
+            .send(knot_crdt::Event::ReplaceWithMarkdown {
+                update_bytes,
+                by_user: Some(self.user),
+                source: UpdateSource::Import,
+                meta: None,
+                reply,
+            })
+            .await
+            .expect("the room stopped");
+        replied
+            .await
+            .expect("the room dropped the reply")
+            .expect("the room could not replace the content")
+    }
+
     /// The workspace's links, from the real link store.
     async fn links(&self) -> Vec<(Uuid, Uuid)> {
         PgLinkStore::new(self.pool().clone())
             .list_for_workspace(self.ws, &[])
             .await
             .unwrap()
+    }
+
+    /// Waits until the workspace's links are `expected`.
+    async fn wait_until_links(&self, expected: &[(Uuid, Uuid)]) {
+        let deadline = tokio::time::Instant::now() + DEADLINE;
+        loop {
+            let links = self.links().await;
+            if links == expected {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the links are {links:?}, not {expected:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// The router on the harness's state, with the harness user logged in.
+    /// Call after replacing a store: the router copies the state.
+    async fn app(&self) -> (axum::Router, Session) {
+        let app = router_with_state(self.state.clone());
+        let login = Request::builder()
+            .method("POST")
+            .uri("/auth/login")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"email": EMAIL, "password": PASSWORD}).to_string(),
+            ))
+            .unwrap();
+        let response = app.clone().oneshot(login).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT, "login");
+        let cookies: Vec<String> = response
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .map(|v| v.to_str().unwrap().split(';').next().unwrap().to_string())
+            .collect();
+        let sid = cookies.iter().find(|c| c.starts_with("sid=")).unwrap();
+        let csrf = cookies.iter().find(|c| c.starts_with("csrf=")).unwrap();
+        let session = Session {
+            cookie: format!("{sid}; {csrf}"),
+            csrf: csrf.trim_start_matches("csrf=").to_string(),
+        };
+        (app, session)
     }
 
     /// Replaces the markdown cache with one whose write of `doc`'s render
@@ -285,6 +450,81 @@ impl Harness {
         });
         self.state.markdown_cache = Some(cache.clone());
         cache
+    }
+
+    /// A cache that deletes `doc` right after writing its render, and counts
+    /// the pages it marks stale.
+    fn purging_cache(&mut self, doc: Uuid) -> Arc<PurgingCache> {
+        self.install_purging_cache(Some(doc))
+    }
+
+    /// The real cache, except that it counts the pages it marks stale.
+    fn stale_counting_cache(&mut self) -> Arc<PurgingCache> {
+        self.install_purging_cache(None)
+    }
+
+    fn install_purging_cache(&mut self, purges: Option<Uuid>) -> Arc<PurgingCache> {
+        let cache = Arc::new(PurgingCache {
+            inner: PgMarkdownCache::new(self.pool().clone()),
+            pool: self.pool().clone(),
+            purges,
+            marked_stale: AtomicUsize::new(0),
+        });
+        self.state.markdown_cache = Some(cache.clone());
+        cache
+    }
+
+    /// A link store that deletes `doc` right before its first link write
+    /// reaches Postgres, as a purge that lands mid-refresh would.
+    fn purging_links(&mut self, doc: Uuid) -> Arc<PurgingLinks> {
+        let links = Arc::new(PurgingLinks {
+            inner: PgLinkStore::new(self.pool().clone()),
+            pool: self.pool().clone(),
+            purges: doc,
+            gone: AtomicUsize::new(0),
+        });
+        self.state.links = Some(links.clone());
+        links
+    }
+
+    /// A second member of the workspace, an editor; returns their id.
+    async fn member(&self, email: &str) -> Uuid {
+        let member = self
+            .state
+            .users
+            .as_ref()
+            .unwrap()
+            .create_local(email, "Bob", "$h$")
+            .await
+            .unwrap();
+        self.state
+            .workspaces
+            .as_ref()
+            .unwrap()
+            .add_member(self.ws, member.id, WorkspaceRole::Editor)
+            .await
+            .unwrap();
+        member.id
+    }
+
+    /// How many `task_assigned` notifications `user` has.
+    async fn assignments_notified(&self, user: Uuid) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM notifications WHERE user_id = $1 AND kind = 'task_assigned'",
+        )
+        .bind(user)
+        .fetch_one(self.pool())
+        .await
+        .unwrap()
+    }
+
+    /// Whether `doc`'s row is still in `documents`.
+    async fn page_exists(&self, doc: Uuid) -> bool {
+        sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM documents WHERE id = $1)")
+            .bind(doc)
+            .fetch_one(self.pool())
+            .await
+            .unwrap()
     }
 
     fn start_sweep(&mut self) {
@@ -459,10 +699,11 @@ impl TaskStore for FlakyTasks {
         doc_id: Uuid,
         items: &[DocTaskInput],
         write: TaskWrite,
-    ) -> Result<(), TaskStoreError> {
+        seq: IndexSeq,
+    ) -> Result<IndexWrite, TaskStoreError> {
         self.write()?;
         self.inner
-            .upsert_for_doc(workspace_id, doc_id, items, write)
+            .upsert_for_doc(workspace_id, doc_id, items, write, seq)
             .await
     }
 
@@ -471,10 +712,11 @@ impl TaskStore for FlakyTasks {
         workspace_id: Uuid,
         doc_id: Uuid,
         items: &[DocTaskInput],
-    ) -> Result<(), TaskStoreError> {
+        seq: IndexSeq,
+    ) -> Result<IndexWrite, TaskStoreError> {
         self.write()?;
         self.inner
-            .sync_for_doc_quiet(workspace_id, doc_id, items)
+            .sync_for_doc_quiet(workspace_id, doc_id, items, seq)
             .await
     }
 
@@ -521,7 +763,8 @@ impl LinkStore for FlakyLinks {
         workspace_id: Uuid,
         source_doc_id: Uuid,
         targets: &[Uuid],
-    ) -> Result<(), LinkStoreError> {
+        seq: IndexSeq,
+    ) -> Result<IndexWrite, LinkStoreError> {
         if self
             .to_fail
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
@@ -531,8 +774,111 @@ impl LinkStore for FlakyLinks {
             return Err(LinkStoreError::Sqlx(sqlx::Error::PoolTimedOut));
         }
         self.inner
-            .replace_for_doc(workspace_id, source_doc_id, targets)
+            .replace_for_doc(workspace_id, source_doc_id, targets, seq)
             .await
+    }
+
+    async fn list_for_workspace(
+        &self,
+        workspace_id: Uuid,
+        hidden: &[Uuid],
+    ) -> Result<Vec<(Uuid, Uuid)>, LinkStoreError> {
+        self.inner.list_for_workspace(workspace_id, hidden).await
+    }
+}
+
+/// The link store, except that it holds its first write until opened, and
+/// lets every later write through at once: one refresh stops between its
+/// cache write and its link write while others pass it.
+struct GatedLinks {
+    inner: PgLinkStore,
+    armed: AtomicBool,
+    entered: Notify,
+    open: Semaphore,
+}
+
+impl GatedLinks {
+    /// Waits until the first write is held.
+    async fn entered(&self) {
+        tokio::time::timeout(Duration::from_secs(10), self.entered.notified())
+            .await
+            .expect("a link write reached the gate");
+    }
+
+    /// Lets the held write through.
+    fn open(&self) {
+        self.open.add_permits(1);
+    }
+}
+
+#[async_trait::async_trait]
+impl LinkStore for GatedLinks {
+    async fn replace_for_doc(
+        &self,
+        workspace_id: Uuid,
+        source_doc_id: Uuid,
+        targets: &[Uuid],
+        seq: IndexSeq,
+    ) -> Result<IndexWrite, LinkStoreError> {
+        if self.armed.swap(false, Ordering::SeqCst) {
+            self.entered.notify_one();
+            // Given back at once: the semaphore is only the gate.
+            drop(self.open.acquire().await);
+        }
+        self.inner
+            .replace_for_doc(workspace_id, source_doc_id, targets, seq)
+            .await
+    }
+
+    async fn list_for_workspace(
+        &self,
+        workspace_id: Uuid,
+        hidden: &[Uuid],
+    ) -> Result<Vec<(Uuid, Uuid)>, LinkStoreError> {
+        self.inner.list_for_workspace(workspace_id, hidden).await
+    }
+}
+
+/// The link store, except that it deletes one page right before writing its
+/// links, and counts the writes that found their page gone.
+struct PurgingLinks {
+    inner: PgLinkStore,
+    pool: PgPool,
+    purges: Uuid,
+    gone: AtomicUsize,
+}
+
+impl PurgingLinks {
+    /// How many writes reported their page gone so far.
+    fn gone(&self) -> usize {
+        self.gone.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl LinkStore for PurgingLinks {
+    async fn replace_for_doc(
+        &self,
+        workspace_id: Uuid,
+        source_doc_id: Uuid,
+        targets: &[Uuid],
+        seq: IndexSeq,
+    ) -> Result<IndexWrite, LinkStoreError> {
+        if source_doc_id == self.purges {
+            sqlx::query("DELETE FROM documents WHERE id = $1")
+                .bind(source_doc_id)
+                .execute(&self.pool)
+                .await
+                .unwrap();
+        }
+        let written = self
+            .inner
+            .replace_for_doc(workspace_id, source_doc_id, targets, seq)
+            .await;
+        if matches!(written, Ok(IndexWrite::PageGone)) {
+            self.gone.fetch_add(1, Ordering::SeqCst);
+        }
+        written
     }
 
     async fn list_for_workspace(
@@ -631,6 +977,102 @@ impl MarkdownCacheStore for PanickyCache {
     }
 }
 
+/// The markdown cache, except that the page `purges`, if any, is deleted
+/// right after its render is written, as a purge that lands mid-refresh
+/// would, and that it counts the pages it marks stale.
+struct PurgingCache {
+    inner: PgMarkdownCache,
+    pool: PgPool,
+    /// The page whose render write deletes it, if any.
+    purges: Option<Uuid>,
+    marked_stale: AtomicUsize,
+}
+
+impl PurgingCache {
+    /// How many times a page was marked stale so far.
+    fn marked_stale(&self) -> usize {
+        self.marked_stale.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl MarkdownCacheStore for PurgingCache {
+    async fn get_if_fresh(
+        &self,
+        doc_id: Uuid,
+        current_seq: i64,
+    ) -> Result<Option<MarkdownCacheEntry>, MarkdownCacheError> {
+        self.inner.get_if_fresh(doc_id, current_seq).await
+    }
+
+    async fn get(&self, doc_id: Uuid) -> Result<Option<MarkdownCacheEntry>, MarkdownCacheError> {
+        self.inner.get(doc_id).await
+    }
+
+    async fn put(
+        &self,
+        doc_id: Uuid,
+        rendered_at_seq: i64,
+        markdown: &str,
+    ) -> Result<(), MarkdownCacheError> {
+        self.inner.put(doc_id, rendered_at_seq, markdown).await
+    }
+
+    async fn put_rendered(
+        &self,
+        doc_id: Uuid,
+        rendered_at_seq: i64,
+        markdown: &str,
+        renderer_version: i32,
+    ) -> Result<bool, MarkdownCacheError> {
+        let newest = self
+            .inner
+            .put_rendered(doc_id, rendered_at_seq, markdown, renderer_version)
+            .await?;
+        if Some(doc_id) == self.purges {
+            sqlx::query("DELETE FROM documents WHERE id = $1")
+                .bind(doc_id)
+                .execute(&self.pool)
+                .await
+                .unwrap();
+        }
+        Ok(newest)
+    }
+
+    async fn stale_ids(
+        &self,
+        current: i32,
+        after: Option<Uuid>,
+        limit: i64,
+    ) -> Result<Vec<Uuid>, MarkdownCacheError> {
+        self.inner.stale_ids(current, after, limit).await
+    }
+
+    async fn mark_stale(&self, doc_id: Uuid) -> Result<(), MarkdownCacheError> {
+        self.marked_stale.fetch_add(1, Ordering::SeqCst);
+        self.inner.mark_stale(doc_id).await
+    }
+
+    async fn invalidate(&self, doc_id: Uuid) -> Result<(), MarkdownCacheError> {
+        self.inner.invalidate(doc_id).await
+    }
+
+    async fn start_sweep_attempt(
+        &self,
+        doc_id: Uuid,
+        renderer_version: i32,
+        max_attempts: i32,
+    ) -> Result<bool, MarkdownCacheError> {
+        self.inner
+            .start_sweep_attempt(doc_id, renderer_version, max_attempts)
+            .await
+    }
+
+    async fn finish_sweep_attempt(&self, doc_id: Uuid) -> Result<(), MarkdownCacheError> {
+        self.inner.finish_sweep_attempt(doc_id).await
+    }
+}
+
 fn long_ago() -> DateTime<Utc> {
     LONG_AGO.parse().unwrap()
 }
@@ -668,6 +1110,8 @@ async fn sweep_rerenders_stale_rows_and_reindexes_tasks() {
     // A row the current renderer wrote.
     let fresh = h.page("c", "fresh\n").await;
     h.seed_cache(fresh, RENDERER_VERSION, "fresh\n").await;
+    let fresh_seq = h.latest_seq(fresh).await;
+    h.seed_index_seq(fresh, fresh_seq).await;
 
     h.start_sweep();
     h.wait_until_rendered(&[broken, open]).await;
@@ -915,14 +1359,7 @@ async fn sweep_leaves_a_page_stale_when_its_task_write_fails() {
     // The render stays, and the next pass's query finds the page again.
     assert_eq!(h.cache_row(doc).await.unwrap().1, "- [ ] one\n");
     assert!(h.tasks(doc).await.is_empty());
-    let stale = h
-        .state
-        .markdown_cache
-        .as_ref()
-        .unwrap()
-        .stale_ids(RENDERER_VERSION, None, 10)
-        .await
-        .unwrap();
+    let stale = h.stale_ids().await;
     assert_eq!(stale, [doc]);
 }
 
@@ -1144,9 +1581,34 @@ async fn sweep_fills_links_for_pages_rendered_by_an_older_version() {
     let source = h.page("b", &format!("[t](knot://doc/{target})\n")).await;
 
     h.start_sweep();
-    h.wait_until_rendered(&[source]).await;
+    // The links are written after the cache row, in a transaction of their
+    // own: a current cache row doesn't mean they are there yet.
+    h.wait_until_indexed(source, h.latest_seq(source).await)
+        .await;
 
     assert_eq!(h.links().await, [(source, target)]);
+}
+
+/// A page refreshed by 0.14.0, or whose refresh died after its cache write,
+/// has a current render and no guard row. The sweep indexes it once and then
+/// leaves it alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn sweep_reindexes_a_page_whose_indexes_are_behind_its_cache() {
+    let mut h = Harness::new().await;
+    let target = h.empty_page("a").await;
+    h.seed_index_seq(target, 0).await;
+    h.seed_cache(target, RENDERER_VERSION, "").await;
+    let markdown = format!("[t](knot://doc/{target})\n");
+    let source = h.page("b", &markdown).await;
+    h.seed_cache(source, RENDERER_VERSION, &markdown).await;
+
+    h.start_sweep();
+    h.wait_until_indexed(source, h.latest_seq(source).await)
+        .await;
+
+    assert_eq!(h.links().await, [(source, target)]);
+    let stale = h.stale_ids().await;
+    assert!(stale.is_empty(), "still swept on every pass: {stale:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1158,6 +1620,8 @@ async fn sweep_leaves_a_page_stale_when_its_link_write_fails() {
     // The target is current, so the sweep leaves it alone and the failing
     // write is the source's.
     h.seed_cache(target, RENDERER_VERSION, "").await;
+    let target_seq = h.latest_seq(target).await;
+    h.seed_index_seq(target, target_seq).await;
     let source = h.page("b", &format!("[t](knot://doc/{target})\n")).await;
 
     h.start_sweep();
@@ -1178,18 +1642,433 @@ async fn sweep_leaves_a_page_stale_when_its_link_write_fails() {
 
     // The next pass's query finds the page again, and a refresh that
     // succeeds writes the links and marks it current.
-    let stale = h
-        .state
-        .markdown_cache
-        .as_ref()
-        .unwrap()
-        .stale_ids(RENDERER_VERSION, None, 10)
-        .await
-        .unwrap();
+    let stale = h.stale_ids().await;
     assert_eq!(stale, [source]);
     refresh_markdown_and_index(&h.state, source, None)
         .await
         .unwrap();
     assert_eq!(h.cache_row(source).await.unwrap().0, RENDERER_VERSION);
     assert_eq!(h.links().await, [(source, target)]);
+}
+
+/// A page deleted after its render was written and before its indexes are
+/// is gone, not a failed write: the refresh finds no page to index (the doc
+/// lookup comes back empty) and marks nothing stale. Its links and tasks
+/// would be gone either way (`ON DELETE CASCADE`), so the test checks that
+/// the page really went, and that nothing called it a failure.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_deleted_mid_refresh_is_not_marked_stale() {
+    let mut h = Harness::new().await;
+    let target = h.empty_page("a").await;
+    let doc = h
+        .page("b", &format!("- [ ] one\n\n[t](knot://doc/{target})\n"))
+        .await;
+    let cache = h.purging_cache(doc);
+
+    let text = refresh_markdown_and_index(&h.state, doc, None)
+        .await
+        .unwrap();
+
+    assert!(
+        text.contains("one"),
+        "the refresh rendered the page: {text:?}"
+    );
+    assert!(
+        !h.page_exists(doc).await,
+        "the cache did not purge the page"
+    );
+    assert_eq!(cache.marked_stale(), 0);
+}
+
+/// A page purged while its refresh writes its links: the link store finds the
+/// page row gone (`IndexWrite::PageGone`), which is not a failed write, so the
+/// refresh marks nothing stale.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_purged_during_its_link_write_is_not_marked_stale() {
+    let mut h = Harness::new().await;
+    let target = h.empty_page("a").await;
+    let doc = h
+        .page("b", &format!("- [ ] one\n\n[t](knot://doc/{target})\n"))
+        .await;
+    let cache = h.stale_counting_cache();
+    let links = h.purging_links(doc);
+
+    refresh_markdown_and_index(&h.state, doc, None)
+        .await
+        .unwrap();
+
+    assert_eq!(links.gone(), 1, "the link write did not find the page gone");
+    assert!(!h.page_exists(doc).await);
+    assert_eq!(cache.marked_stale(), 0);
+}
+
+/// A refresh cut off after its link write and before its task write (a
+/// shutdown cancels the refreshes in flight) leaves the page's tasks behind
+/// its render: the sweep picks the page until a refresh writes them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_killed_between_its_link_and_task_writes_leaves_the_page_stale() {
+    let h = Harness::new().await;
+    let markdown = "no tasks any more\n";
+    let doc = h.page("a", markdown).await;
+    // A task an earlier refresh indexed, which the page no longer has.
+    h.seed_tasks(doc, &[(0, "removed", false)]).await;
+    // The killed refresh wrote the render at the page's seq, then its links.
+    h.seed_cache(doc, RENDERER_VERSION, markdown).await;
+    let rendered_seq = h.latest_seq(doc).await;
+    let links_written = PgLinkStore::new(h.pool().clone())
+        .replace_for_doc(h.ws, doc, &[], IndexSeq::from_update_seq(rendered_seq))
+        .await
+        .unwrap();
+    assert_eq!(links_written, IndexWrite::Written);
+    assert_eq!(h.index_seq(doc, IndexKind::Tasks).await, Some(0));
+
+    assert_eq!(h.stale_ids().await, [doc]);
+
+    refresh_markdown_and_index(&h.state, doc, None)
+        .await
+        .unwrap();
+    assert!(h.tasks(doc).await.is_empty());
+    assert_eq!(h.index_seq(doc, IndexKind::Links).await, Some(rendered_seq));
+    assert_eq!(h.index_seq(doc, IndexKind::Tasks).await, Some(rendered_seq));
+    let stale = h.stale_ids().await;
+    assert!(stale.is_empty(), "still swept on every pass: {stale:?}");
+}
+
+/// A page created by a workspace import or from a template, which a teammate
+/// opened while it was still empty: the editor's first update and its refresh
+/// wrote the page's (empty) task index at a seq above 0. The copied tasks
+/// still land, so the refresh after the copied content arrives finds them
+/// recorded and notifies nobody about them.
+#[tokio::test(flavor = "multi_thread")]
+async fn copied_tasks_land_after_the_empty_page_was_refreshed() {
+    let h = Harness::new().await;
+    let bob = h.member("bob@example.com").await;
+    let doc = h.empty_page("a").await;
+    h.fill(doc, "\n").await;
+    refresh_markdown_and_index(&h.state, doc, None)
+        .await
+        .unwrap();
+    let empty_page_seq = h.latest_seq(doc).await;
+    assert!(empty_page_seq > 0);
+    assert_eq!(
+        h.index_seq(doc, IndexKind::Tasks).await,
+        Some(empty_page_seq)
+    );
+
+    let copied = format!("- [ ] [Bob](knot://user/{bob}) ship it\n");
+    let (page, _) = knot_markdown::from_markdown::parse(&copied).unwrap();
+    index_copied_tasks(&h.state, doc, &page).await;
+    let copied_rows = h.task_rows(doc).await;
+    assert_eq!(tuples(&copied_rows), owned(&[(0, "ship it", false)]));
+    assert_eq!(copied_rows[0].assignee_user_id, Some(bob));
+
+    h.replace_content(doc, &copied).await;
+    refresh_markdown_and_index(&h.state, doc, Some(h.user))
+        .await
+        .unwrap();
+    assert_eq!(
+        tuples(&h.task_rows(doc).await),
+        owned(&[(0, "ship it", false)])
+    );
+    assert_eq!(h.assignments_notified(bob).await, 0);
+}
+
+/// Two refreshes of one page that finish in the wrong order: the older one,
+/// held between its cache write and its link write, writes its links last.
+/// The newer refresh's links stay, and the page isn't marked stale.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_refresh_finishing_last_leaves_the_newer_links() {
+    let mut h = Harness::new().await;
+    let target = h.empty_page("a").await;
+    let source = h.page("b", &format!("[t](knot://doc/{target})\n")).await;
+    let gate = h.gated_links();
+
+    let older_state = h.state.clone();
+    let older_refresh =
+        tokio::spawn(async move { refresh_markdown_and_index(&older_state, source, None).await });
+    gate.entered().await;
+
+    let newer_seq = h.replace_content(source, "plain\n").await;
+    refresh_markdown_and_index(&h.state, source, None)
+        .await
+        .unwrap();
+    assert_eq!(h.links().await, []);
+
+    gate.open();
+    let older_text = older_refresh.await.unwrap().unwrap();
+    assert!(
+        older_text.contains(&format!("knot://doc/{target}")),
+        "the older refresh rendered the link: {older_text:?}"
+    );
+
+    assert_eq!(h.links().await, []);
+    let (version, markdown, _) = h.cache_row(source).await.unwrap();
+    assert_eq!((version, markdown.as_str()), (RENDERER_VERSION, "plain\n"));
+    assert_eq!(h.index_seq(source, IndexKind::Links).await, Some(newer_seq));
+    assert_eq!(h.index_seq(source, IndexKind::Tasks).await, Some(newer_seq));
+}
+
+/// A request that is dropped (its client went away, or `TimeoutLayer` gave
+/// up) between the refresh's cache write and its link write no longer cuts
+/// the refresh off: it runs in a task of its own and writes the links.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_detached_refresh_finishes_after_its_caller_is_dropped() {
+    let mut h = Harness::new().await;
+    let target = h.empty_page("a").await;
+    let source = h.page("b", &format!("[t](knot://doc/{target})\n")).await;
+    let gate = h.gated_links();
+
+    let request_state = h.state.clone();
+    let request = tokio::spawn(async move {
+        refresh_markdown_and_index_detached(&request_state, source, None).await
+    });
+    gate.entered().await;
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+
+    gate.open();
+    h.wait_until_links(&[(source, target)]).await;
+
+    // The tasks are written after the links: the whole refresh finished.
+    let latest_seq = h.latest_seq(source).await;
+    h.wait_until_indexed(source, latest_seq).await;
+    assert_eq!(h.cache_row(source).await.unwrap().0, RENDERER_VERSION);
+}
+
+/// A panic in the detached refresh reaches its caller as a panic, as it did
+/// before the refresh had a task of its own: never an `Ok` or an error.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_panic_in_a_detached_refresh_reaches_its_caller() {
+    let mut h = Harness::new().await;
+    let doc = h.page("a", "- [ ] boom\n").await;
+    let cache = h.panicky_cache(doc);
+
+    let state = h.state.clone();
+    let caller =
+        tokio::spawn(async move { refresh_markdown_and_index_detached(&state, doc, None).await });
+
+    let join_error = caller.await.expect_err("the refresh panicked");
+    assert!(join_error.is_panic(), "not a panic: {join_error}");
+    assert_eq!(cache.panicked(), 1);
+}
+
+/// With every one of the `MAX_DETACHED_REFRESHES` permits taken (say by
+/// reads of a page whose room stopped answering), a refresh of another page
+/// doesn't queue behind them: it runs in its caller's future, as HTTP
+/// refreshes did before they were detached, bounded by the request's own
+/// timeout.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_finding_every_permit_taken_runs_in_its_callers_future() {
+    let mut h = Harness::new().await;
+    let doc = h.page("a", "- [ ] not queued\n").await;
+    h.state.detached_refresh_permits = Arc::new(Semaphore::new(0));
+
+    let refreshed = tokio::time::timeout(
+        DEADLINE,
+        refresh_markdown_and_index_detached(&h.state, doc, None),
+    )
+    .await
+    .expect("the refresh queued for a permit");
+
+    assert!(refreshed.unwrap().contains("not queued"));
+    let latest_seq = h.latest_seq(doc).await;
+    assert_eq!(h.index_seq(doc, IndexKind::Links).await, Some(latest_seq));
+    assert_eq!(h.index_seq(doc, IndexKind::Tasks).await, Some(latest_seq));
+    assert_eq!(h.tasks(doc).await, owned(&[(0, "not queued", false)]));
+    assert_eq!(h.state.detached_refresh_permits.available_permits(), 0);
+}
+
+/// A refresh that found no permit runs in its caller's future, so a caller
+/// dropped mid-refresh takes it along: no work outlives the request. The
+/// render it wrote is current and its links are not, so the sweep picks the
+/// page up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_without_a_permit_ends_with_its_caller() {
+    let mut h = Harness::new().await;
+    let target = h.empty_page("a").await;
+    let source = h.page("b", &format!("[t](knot://doc/{target})\n")).await;
+    let gate = h.gated_links();
+    h.state.detached_refresh_permits = Arc::new(Semaphore::new(0));
+
+    let request_state = h.state.clone();
+    let request = tokio::spawn(async move {
+        refresh_markdown_and_index_detached(&request_state, source, None).await
+    });
+    gate.entered().await;
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+
+    gate.open();
+    // Long enough for a refresh that went on without its caller to write.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(h.links().await, []);
+    assert_eq!(h.index_seq(source, IndexKind::Links).await, None);
+    assert_eq!(h.cache_row(source).await.unwrap().0, RENDERER_VERSION);
+    assert!(h.stale_ids().await.contains(&source));
+}
+
+/// A detached refresh that outlives its timeout (a room that stops
+/// answering, a pool that hands out no connection) is given up as
+/// `Cancelled` and gives its permit back. The page it cut off between its
+/// cache write and its link write is left for the sweep.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_detached_refresh_past_its_timeout_is_cancelled() {
+    let mut h = Harness::new().await;
+    let target = h.empty_page("a").await;
+    let source = h.page("b", &format!("[t](knot://doc/{target})\n")).await;
+    let _never_opened = h.gated_links();
+    h.state.detached_refresh_timeout = Duration::from_millis(300);
+
+    let refreshed = tokio::time::timeout(
+        DEADLINE,
+        refresh_markdown_and_index_detached(&h.state, source, None),
+    )
+    .await
+    .expect("the timeout ended the held refresh");
+    assert!(
+        matches!(refreshed, Err(RefreshError::Cancelled(doc)) if doc == source),
+        "{refreshed:?}"
+    );
+
+    assert_eq!(
+        h.state.detached_refresh_permits.available_permits(),
+        MAX_DETACHED_REFRESHES
+    );
+    assert_eq!(h.links().await, []);
+    assert_eq!(h.cache_row(source).await.unwrap().0, RENDERER_VERSION);
+    // Its render is current, its links are not: the sweep picks it up.
+    assert!(h.stale_ids().await.contains(&source));
+}
+
+/// `GET /api/docs/{id}/markdown` (MCP `read_page`) dropped mid-refresh,
+/// between the cache write and the link write: the links still land.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_markdown_export_dropped_mid_refresh_still_writes_the_links() {
+    let mut h = Harness::new().await;
+    let target = h.empty_page("a").await;
+    let source = h.page("b", &format!("[t](knot://doc/{target})\n")).await;
+    let gate = h.gated_links();
+    let (app, session) = h.app().await;
+
+    let export = request(
+        &session,
+        "GET",
+        &format!("/api/docs/{source}/markdown"),
+        "",
+        "",
+    );
+    let in_flight = tokio::spawn(app.oneshot(export));
+    gate.entered().await;
+    in_flight.abort();
+    assert!(in_flight.await.unwrap_err().is_cancelled());
+
+    gate.open();
+    h.wait_until_links(&[(source, target)]).await;
+}
+
+/// `POST /api/docs/{id}/markdown` dropped mid-refresh: the links of the
+/// imported content still land.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_markdown_import_dropped_mid_refresh_still_writes_the_links() {
+    let mut h = Harness::new().await;
+    let target = h.empty_page("a").await;
+    let source = h.empty_page("b").await;
+    let gate = h.gated_links();
+    let (app, session) = h.app().await;
+
+    let import = request(
+        &session,
+        "POST",
+        &format!("/api/docs/{source}/markdown?mode=replace"),
+        "text/markdown",
+        format!("[t](knot://doc/{target})\n"),
+    );
+    let in_flight = tokio::spawn(app.oneshot(import));
+    gate.entered().await;
+    in_flight.abort();
+    assert!(in_flight.await.unwrap_err().is_cancelled());
+
+    gate.open();
+    h.wait_until_links(&[(source, target)]).await;
+}
+
+/// `POST /api/workspace/import` dropped mid-refresh of an imported page: the
+/// links of that page still land.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_import_dropped_mid_refresh_still_writes_the_links() {
+    let mut h = Harness::new().await;
+    let target = h.empty_page("a").await;
+    let gate = h.gated_links();
+    let (app, session) = h.app().await;
+
+    let exported_id = Uuid::new_v4();
+    let manifest = json!({
+        "knot_export_version": "2",
+        "docs": [{
+            "id": exported_id.to_string(),
+            "parent_id": null,
+            "title": "Imported",
+            "sort_key": "m",
+            "path": "docs/Imported.md",
+        }],
+        "attachments": [],
+        "boards": [],
+    });
+    let body = format!("[t](knot://doc/{target})\n");
+    let archive = zip_of(&manifest, &[("docs/Imported.md", body.as_bytes())]);
+    let import = request(
+        &session,
+        "POST",
+        "/api/workspace/import",
+        "application/zip",
+        archive,
+    );
+    let in_flight = tokio::spawn(app.oneshot(import));
+    gate.entered().await;
+    in_flight.abort();
+    assert!(in_flight.await.unwrap_err().is_cancelled());
+
+    let imported: Uuid = sqlx::query_scalar(
+        "SELECT id FROM documents WHERE workspace_id = $1 AND title = 'Imported'",
+    )
+    .bind(h.ws)
+    .fetch_one(h.pool())
+    .await
+    .unwrap();
+    gate.open();
+    h.wait_until_links(&[(imported, target)]).await;
+}
+
+/// A request as `session`, with its CSRF token.
+fn request(
+    session: &Session,
+    method: &str,
+    uri: &str,
+    content_type: &str,
+    body: impl Into<Body>,
+) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("cookie", &session.cookie)
+        .header("x-csrf-token", &session.csrf);
+    if !content_type.is_empty() {
+        builder = builder.header("content-type", content_type);
+    }
+    builder.body(body.into()).unwrap()
+}
+
+/// A zip of `manifest` as `index.json` plus `entries` (as in
+/// `workspace_import_integration.rs`).
+fn zip_of(manifest: &serde_json::Value, entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    zip.start_file("index.json", options).unwrap();
+    zip.write_all(manifest.to_string().as_bytes()).unwrap();
+    for (name, bytes) in entries {
+        zip.start_file(*name, options).unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
 }

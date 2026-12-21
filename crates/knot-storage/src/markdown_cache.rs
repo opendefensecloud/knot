@@ -73,9 +73,14 @@ pub trait MarkdownCacheStore: Send + Sync + 'static {
         renderer_version: i32,
     ) -> Result<bool, MarkdownCacheError>;
 
-    /// Live pages whose cached Markdown is missing or was written by a
-    /// renderer older than `current`, in id order after `after`, at most
-    /// `limit` of them.
+    /// Live pages the refresh sweep should refresh, in id order after
+    /// `after`, at most `limit` of them: those whose cached Markdown is
+    /// missing or was written by a renderer older than `current`, and those
+    /// whose links or tasks are behind their render: no `doc_index_seqs`
+    /// row, or a `links_seq` or `tasks_seq` that is NULL or below the cache
+    /// row's `rendered_at_seq`. That is a page no refresh indexed under the
+    /// guard yet (as after an upgrade from 0.14.0), or one whose refresh
+    /// died after its cache write and before one of its index writes.
     async fn stale_ids(
         &self,
         current: i32,
@@ -238,8 +243,8 @@ impl MarkdownCacheStore for PgMarkdownCache {
         after: Option<Uuid>,
         limit: i64,
     ) -> Result<Vec<Uuid>, MarkdownCacheError> {
-        // Walks documents_pkey and probes the cache by its primary key, so
-        // it needs no index of its own.
+        // Walks documents_pkey and probes the cache and the index guard by
+        // their primary keys, so it needs no index of its own.
         //
         // Not a prepared statement: Postgres may switch a prepared one to a
         // generic plan after five runs, and in that plan `$2 IS NULL OR
@@ -251,8 +256,12 @@ impl MarkdownCacheStore for PgMarkdownCache {
             "SELECT d.id
              FROM documents d
              LEFT JOIN doc_markdown_cache c ON c.doc_id = d.id
+             LEFT JOIN doc_index_seqs i ON i.doc_id = d.id
              WHERE d.archived_at IS NULL
-               AND (c.doc_id IS NULL OR c.renderer_version < $1)
+               AND (c.doc_id IS NULL OR c.renderer_version < $1
+                    OR i.doc_id IS NULL
+                    OR coalesce(i.links_seq, -1) < c.rendered_at_seq
+                    OR coalesce(i.tasks_seq, -1) < c.rendered_at_seq)
                AND ($2::uuid IS NULL OR d.id > $2)
              ORDER BY d.id
              LIMIT $3",

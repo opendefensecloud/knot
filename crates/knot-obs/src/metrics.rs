@@ -154,6 +154,10 @@ pub fn init(addr: &str) -> Result<(), MetricsError> {
         "knot_markdown_depth_limited_total",
         "Blockquotes, lists and tables nested past the Markdown writer's depth limit (128 block containers) that a page's Markdown export (cache, search, tasks, GET markdown) wrote as their text"
     );
+    describe_counter!(
+        "knot_index_writes_skipped_total",
+        "Page index writes (links, tasks) skipped because a refresh of a later seq had already written them, by index"
+    );
 
     // Storage / pool
     describe_gauge!("knot_db_pool_size", "Total connections in the pool");

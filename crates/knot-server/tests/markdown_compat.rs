@@ -160,11 +160,18 @@ pub struct CompatReport {
     pub failing_pages: Vec<Uuid>,
     /// The sort-key groups the heal migration would rewrite.
     pub sort_key_groups: Vec<SortKeyGroup>,
-    /// The live pages the refresh sweep would render again.
+    /// The live pages the refresh sweep would render and index again: those
+    /// its own query (`stale_ids`) finds, or every live page on a database
+    /// that lacks `renderer_version` or `doc_index_seqs`.
     pub stale_pages: usize,
     /// Whether `doc_markdown_cache.renderer_version` exists. A database from
     /// before the upgrade has none, and every live page there is stale.
     pub renderer_version_column: bool,
+    /// Whether `doc_index_seqs`, the guard table of the page indexes, exists.
+    /// A backup from 0.14.0 has `renderer_version` but not this table: no
+    /// page there has a guard row yet, so after the upgrade the sweep
+    /// re-indexes every live page once, and each is counted stale.
+    pub index_guard_table: bool,
     /// How many pages, archived ones included, have a parent in another
     /// workspace. This release no longer writes such a link (create, move,
     /// from-template and import return 404) but doesn't heal the ones there
@@ -349,8 +356,13 @@ async fn compat_report_with(pool: &PgPool, serialise: Export) -> CompatReport {
         }
     }
     report.renderer_version_column = has_renderer_version(pool).await;
+    report.index_guard_table = has_index_seqs(pool).await;
     report.sort_key_groups = sort_key_groups(pool).await;
-    report.stale_pages = stale_pages(pool, report.renderer_version_column).await;
+    report.stale_pages = stale_pages(
+        pool,
+        report.renderer_version_column && report.index_guard_table,
+    )
+    .await;
     (
         report.cross_workspace_parents,
         report.cross_workspace_examples,
@@ -677,10 +689,26 @@ async fn has_renderer_version(pool: &PgPool) -> bool {
     .expect("look up renderer_version")
 }
 
-/// The live pages the refresh sweep would render again: those the sweep's
-/// own query finds, or, before the upgrade, every live page.
-async fn stale_pages(pool: &PgPool, renderer_version_column: bool) -> usize {
-    if renderer_version_column {
+/// Whether the database has `doc_index_seqs`, the guard table the sweep's
+/// query joins. A backup from 0.14.0 has the renderer column but not this.
+async fn has_index_seqs(pool: &PgPool) -> bool {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM information_schema.tables
+              WHERE table_schema = current_schema()
+                AND table_name = 'doc_index_seqs')",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("look up doc_index_seqs")
+}
+
+/// The live pages the refresh sweep would render and index again: with
+/// `sweep_query_runs` (the database has the renderer version and the index
+/// guard table), those the sweep's own query finds; otherwise, before the
+/// upgrade, every live page.
+async fn stale_pages(pool: &PgPool, sweep_query_runs: bool) -> usize {
+    if sweep_query_runs {
         return PgMarkdownCache::new(pool.clone())
             .stale_ids(RENDERER_VERSION, None, i64::MAX)
             .await
@@ -770,6 +798,13 @@ impl fmt::Display for CompatReport {
                 f,
                 "  (no doc_markdown_cache.renderer_version: a database from before the \
                  upgrade, where every live page is stale)"
+            )?;
+        } else if !self.index_guard_table {
+            writeln!(
+                f,
+                "  (no doc_index_seqs, the page-index guard table: no page has a guard \
+                 row yet, so after the upgrade the sweep re-indexes every live page \
+                 once)"
             )?;
         }
 
@@ -1432,6 +1467,11 @@ async fn real_data_compat_runs_on_a_seeded_db() {
     .execute(&db.pool)
     .await
     .unwrap();
+    sqlx::query("INSERT INTO doc_index_seqs (doc_id, links_seq, tasks_seq) VALUES ($1, 1, 1)")
+        .bind(healthy_id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
 
     let pool = read_only_pool(&db.url).await;
     let report = compat_report(&pool).await;
@@ -1464,7 +1504,12 @@ async fn real_data_compat_runs_on_a_seeded_db() {
     assert_eq!(report.violations(), 0);
     assert_eq!(report.sort_key_groups, Vec::new());
     assert!(report.renderer_version_column);
+    assert!(report.index_guard_table);
     assert_eq!(report.stale_pages, 1, "the damaged page has no render");
+    assert!(
+        !report.to_string().contains("no doc_index_seqs"),
+        "{report}"
+    );
 
     let write = sqlx::query("CREATE TABLE compat_probe ()")
         .execute(&pool)
@@ -1698,6 +1743,42 @@ async fn db_before_the_upgrade() -> (String, PgPool) {
         .await
         .expect("migrate to the previous release");
     (url, pool)
+}
+
+/// A backup from 0.14.0 has `renderer_version` but no guard table: the sweep's
+/// query can't run on it, so the check counts every live page as stale
+/// instead of panicking.
+#[tokio::test]
+async fn real_data_compat_counts_every_page_stale_before_the_guard_table() {
+    let (url, pool) = knot_test_support::migrate::bare_db(2).await;
+    knot_test_support::migrate::migrate_up_to(&pool, 20261220120000).await;
+    let seed = Seed::new(&pool).await;
+    let (healthy, _) = knot_markdown::from_markdown::parse(HEALTHY).unwrap();
+    let healthy_id = seed.page(None, "a", Some(&healthy)).await;
+    sqlx::query(
+        "INSERT INTO doc_markdown_cache
+             (doc_id, rendered_at_seq, markdown_text, renderer_version)
+         VALUES ($1, 1, $2, $3)",
+    )
+    .bind(healthy_id)
+    .bind(HEALTHY)
+    .bind(RENDERER_VERSION)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let report = compat_report(&read_only_pool(&url).await).await;
+
+    assert!(report.renderer_version_column);
+    assert!(!report.index_guard_table);
+    assert_eq!(report.stale_pages, 1);
+    let shown = report.to_string();
+    assert!(
+        shown.contains("the sweep renders 1 live pages again")
+            && shown.contains("no doc_index_seqs, the page-index guard table")
+            && shown.contains("re-indexes every live page once"),
+        "{shown}"
+    );
 }
 
 /// On a database from before the upgrade, every live page is stale, and the
