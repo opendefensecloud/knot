@@ -64,10 +64,14 @@ describe("createPastedPageLinksOptions", () => {
   });
 
   it("resolveShortCode answers null when a proxy page answers 200", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response("<html>sign in</html>", { status: 200, headers: { "content-type": "text/html" } }),
     );
     const options = createPastedPageLinksOptions(new QueryClient(), "https://knot.example");
     expect(await options.resolveShortCode?.("aB3cdE2")).toBeNull();
+    // The null comes from validating the proxy's answer, not from a path
+    // that never asked the server.
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy.mock.calls[0]![0]).toBe("/api/short-links/aB3cdE2");
   });
 });

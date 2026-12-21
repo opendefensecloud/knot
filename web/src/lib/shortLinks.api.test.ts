@@ -53,7 +53,8 @@ describe.each(["get", "getOrCreate"] as const)("shortLinksApi.%s", (name) => {
     const spy = stubFetch(JSON.stringify(link));
     expect(await shortLinksApi[name]("d1")).toEqual({ ok: link });
     expect(spy.mock.calls[0]![0]).toBe("/api/docs/d1/short-link");
-    if (name === "getOrCreate") expect(spy.mock.calls[0]![1]?.method).toBe("POST");
+    // get must stay a read: a POST would create a link on every look-up.
+    expect(spy.mock.calls[0]![1]?.method).toBe(name === "getOrCreate" ? "POST" : "GET");
   });
 
   it("accepts a relative url", async () => {
