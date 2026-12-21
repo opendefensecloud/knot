@@ -1,9 +1,10 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import LoginPage from "../features/auth/LoginPage";
+import SetupPage from "../features/auth/SetupPage";
 import { apiFetch } from "../lib/api";
 import { suspectSessionEnded } from "../lib/sessionSignal";
 
@@ -29,7 +30,7 @@ const signedInAs = (name: string) => () =>
   });
 
 /** What the server answers, per path; a test swaps entries to end the session. */
-let server: Record<string, () => Response>;
+let server: Record<string, () => Response | Promise<Response>>;
 let calls: string[];
 
 beforeEach(() => {
@@ -43,6 +44,7 @@ beforeEach(() => {
       return new Response(null, { status: 204 });
     },
     "/auth/login": () => new Response(null, { status: 204 }),
+    "/auth/setup": () => new Response(null, { status: 204 }),
   };
   vi.stubGlobal("fetch", (path: string) => {
     calls.push(path);
@@ -50,6 +52,7 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
+  notifyManager.setScheduler((callback) => setTimeout(callback, 0));
   cleanup();
   vi.unstubAllGlobals();
 });
@@ -65,20 +68,28 @@ function Page() {
   );
 }
 
+// A data router, as in the app: its navigations update React differently from
+// <MemoryRouter>'s.
 function renderApp(link: string): QueryClient {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createMemoryRouter(
+    [
+      { path: "/login", element: <LoginPage /> },
+      { path: "/setup", element: <SetupPage /> },
+      {
+        element: <RequireAuth />,
+        children: [
+          { path: "/", element: <Page /> },
+          { path: "/doc/:id", element: <Page /> },
+        ],
+      },
+    ],
+    { initialEntries: [link] },
+  );
   render(
     <QueryClientProvider client={qc}>
       <SessionProvider>
-        <MemoryRouter initialEntries={[link]}>
-          <Routes>
-            <Route path="/login" element={<LoginPage />} />
-            <Route element={<RequireAuth />}>
-              <Route path="/" element={<Page />} />
-              <Route path="/doc/:id" element={<Page />} />
-            </Route>
-          </Routes>
-        </MemoryRouter>
+        <RouterProvider router={router} />
       </SessionProvider>
     </QueryClientProvider>,
   );
@@ -112,6 +123,125 @@ it("hands the session to the app after a sign-in that started on the login page"
   await signIn();
 
   expect(await screen.findByText("page of Ada")).toBeInTheDocument();
+});
+
+// React Query tells React about a new session on a timer. On a busy page that
+// timer can run before or after the router's own update; the tests set it to
+// each extreme.
+describe("signing in and out on a busy page", () => {
+  it("opens the page even when the new session reaches the app late", async () => {
+    server["/auth/session"] = signedOut;
+    renderApp("/login");
+    await screen.findByTestId("login-form");
+    await waitFor(() => expect(sessionChecks()).toBe(1));
+
+    notifyManager.setScheduler((callback) => setTimeout(callback, 10));
+    server["/auth/session"] = signedInAs("Ada");
+    await signIn();
+
+    expect(await screen.findByText("page of Ada", {}, { timeout: 2000 })).toBeInTheDocument();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    expect(screen.queryByTestId("login-form")).toBeNull();
+  });
+
+  it("says that the sign-in failed when the session can't be checked afterwards", async () => {
+    await renderSignedIn();
+    // The session check fails from now on (a proxy's 502), so the cache keeps
+    // the user who signed out.
+    server["/auth/logout"] = () => {
+      server["/auth/session"] = () => json(502, {});
+      return new Response(null, { status: 204 });
+    };
+    fireEvent.click(screen.getByText("Sign out"));
+    await screen.findByTestId("login-form");
+
+    await signIn();
+
+    expect(await screen.findByTestId("login-error")).toHaveTextContent("Login failed.");
+    expect(screen.getByTestId("login-submit")).toBeEnabled();
+  });
+
+  it("says that the sign-in failed when the server keeps no session", async () => {
+    server["/auth/session"] = signedOut;
+    renderApp("/login");
+    await screen.findByTestId("login-form");
+
+    await signIn();
+
+    expect(await screen.findByTestId("login-error")).toHaveTextContent("Login failed.");
+    expect(screen.getByTestId("login-submit")).toBeEnabled();
+  });
+
+  it("forgets the user after signing out, even if a check from before arrives late", async () => {
+    const qc = await renderSignedIn();
+    // A check the server answers while the user is still signed in, but which
+    // only reaches the browser once the login page is open.
+    let release = () => {};
+    server["/auth/session"] = () =>
+      new Promise<Response>((resolve) => {
+        const answer = signedInAs("Ada")();
+        release = () => resolve(answer);
+      });
+    act(() => suspectSessionEnded());
+    await waitFor(() => expect(sessionChecks()).toBe(1));
+
+    fireEvent.click(screen.getByText("Sign out"));
+    await screen.findByTestId("login-form");
+    await waitFor(() => expect(sessionChecks()).toBe(2));
+    act(() => release());
+
+    await waitFor(() => expect(qc.getQueryData(["session"])).toMatchObject({ error: { status: 401 } }));
+  });
+
+  it("opens the page even if the clock steps back during the sign-in", async () => {
+    server["/auth/session"] = signedOut;
+    renderApp("/login");
+    await screen.findByTestId("login-form");
+    await waitFor(() => expect(sessionChecks()).toBe(1));
+
+    const realNow = Date.now.bind(Date);
+    const clock = vi.spyOn(Date, "now");
+    server["/auth/login"] = () => {
+      clock.mockImplementation(() => realNow() - 5000);
+      return new Response(null, { status: 204 });
+    };
+    server["/auth/session"] = signedInAs("Ada");
+    try {
+      await signIn();
+      expect(await screen.findByText("page of Ada")).toBeInTheDocument();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("opens the app after the first-run setup, even when the session reaches the app late", async () => {
+    server["/auth/session"] = signedOut;
+    renderApp("/setup");
+    const form = await screen.findByTestId("setup-form");
+    await waitFor(() => expect(sessionChecks()).toBe(1));
+
+    notifyManager.setScheduler((callback) => setTimeout(callback, 10));
+    server["/auth/session"] = signedInAs("Ada");
+    for (const input of Array.from(form.querySelectorAll("input"))) {
+      fireEvent.change(input, { target: { value: input.type === "email" ? "ada@example.org" : "long-enough-1" } });
+    }
+    fireEvent.submit(form);
+
+    expect(await screen.findByText("page of Ada", {}, { timeout: 2000 })).toBeInTheDocument();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    expect(screen.queryByTestId("login-form")).toBeNull();
+  });
+
+  it("says nothing about an ended session after signing out, even when the answer comes early", async () => {
+    await renderSignedIn();
+    notifyManager.setScheduler((callback) => void Promise.resolve().then(callback));
+    fireEvent.click(screen.getByText("Sign out"));
+
+    await screen.findByTestId("login-form");
+    await waitFor(() => expect(sessionChecks()).toBe(1));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(screen.queryByTestId("login-session-ended")).toBeNull();
+  });
 });
 
 describe("a session that ends while the app is open", () => {

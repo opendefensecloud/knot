@@ -8,6 +8,11 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 
 ## [Unreleased]
 
+### Fixed
+- Signing in, or finishing the first-run setup, sometimes led straight back
+  to the login page although it had worked; signing in again got through.
+  Signing out sometimes showed "Your session has ended" instead of the
+  normal login page.
 ### Upgrading
 - Upgrade from 0.14.0. One database migration runs on upgrade:
   `20261220120000_doc_links` creates the empty `doc_links` table, the

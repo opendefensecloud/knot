@@ -1,8 +1,8 @@
-import { useQueryClient } from "@tanstack/react-query";
 import React, { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Navigate } from "react-router-dom";
 
 import { authApi } from "../../auth/session.api";
+import { useFinishSignIn } from "../../auth/useFinishSignIn";
 import { limitErrorText } from "../../lib/limitErrors";
 
 export default function SetupPage() {
@@ -11,16 +11,15 @@ export default function SetupPage() {
   const [displayName, setDisplayName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const nav = useNavigate();
-  const qc = useQueryClient();
+  const { finish, done } = useFinishSignIn();
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError(null);
     const r = await authApi.setup(email, password, displayName);
-    setBusy(false);
     if ("error" in r) {
+      setBusy(false);
       setError(
         limitErrorText(r.error)
           ?? (r.error.code === "auth.setup_closed"
@@ -31,9 +30,13 @@ export default function SetupPage() {
       );
       return;
     }
-    await qc.invalidateQueries({ queryKey: ["session"] });
-    await nav("/", { replace: true });
+    if (!(await finish())) {
+      setBusy(false);
+      setError("Setup failed.");
+    }
   }
+
+  if (done) return <Navigate to="/" replace />;
 
   return (
     <main className="min-h-dvh flex items-center justify-center px-4 bg-bg">
