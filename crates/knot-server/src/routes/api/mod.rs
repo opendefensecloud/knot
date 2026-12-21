@@ -16,6 +16,7 @@ pub mod export;
 pub mod export_import;
 pub mod favorites;
 pub mod grants;
+pub mod graph;
 pub mod history;
 pub mod markdown;
 pub mod mcp;
@@ -44,6 +45,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .merge(short_links::router())
         .merge(boards::router())
         .merge(tasks::router())
+        .merge(graph::router())
         .merge(notifications::router())
         .merge(favorites::router())
         .merge(me_sidebar_layout::router())

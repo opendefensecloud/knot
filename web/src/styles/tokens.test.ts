@@ -106,3 +106,25 @@ describe("history colours", () => {
     }
   });
 });
+
+describe("graph palette", () => {
+  it("every skin has 8 graph colours at 3:1 against its background", () => {
+    const skins = skinColors();
+    for (const { id } of SKINS) {
+      const colors = skins.get(id);
+      expect(colors, `tokens.css has no [data-skin="${id}"] block`).toBeDefined();
+      const bg = colors!.get("bg");
+      expect(bg, `skin ${id} has no --color-bg`).toBeDefined();
+      const palette = Array.from({ length: 8 }, (_, index) => colors!.get(`graph-${index + 1}`));
+      for (const [index, colour] of palette.entries()) {
+        expect(colour, `skin ${id} has no --color-graph-${index + 1}`).toBeDefined();
+        const ratio = contrast(colour!, bg!);
+        expect(
+          ratio >= 3,
+          `skin ${id}: graph-${index + 1} ${colour} is ${ratio.toFixed(2)}:1 against bg ${bg}, under 3:1`,
+        ).toBe(true);
+      }
+      expect(new Set(palette).size, `skin ${id}: graph colours repeat`).toBe(8);
+    }
+  });
+});

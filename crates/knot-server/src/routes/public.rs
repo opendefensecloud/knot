@@ -13,6 +13,7 @@ use axum::{
     response::Response,
     routing::get,
 };
+use knot_markdown::links::{doc_link_target, doc_link_targets};
 use knot_storage::ShareToken;
 use uuid::Uuid;
 
@@ -96,7 +97,7 @@ async fn public_doc(State(state): State<AppState>, Path(token): Path<String>) ->
     // a restricted subtree is left out, so its link renders as `#`: its
     // share (made before it was moved in) is refused anyway, and the token
     // must not leak. A failed check leaves it out too.
-    let referenced_docs = collect_doc_link_targets(&cached.markdown_text);
+    let referenced_docs = doc_link_targets(&cached.markdown_text);
     let mut doc_link_map: HashMap<Uuid, String> = HashMap::new();
     if !referenced_docs.is_empty() {
         for id in referenced_docs {
@@ -392,7 +393,7 @@ fn render_markdown(
             // Internal doc links: rewrite to another share token if the target
             // is also shared; otherwise leave as a dead `#` anchor so the link
             // text is visible but inert.
-            let rewritten = if let Some(target) = parse_doc_link(&dest_url) {
+            let rewritten = if let Some(target) = doc_link_target(&dest_url) {
                 match doc_link_map.get(&target) {
                     Some(t) => format!("/p/{t}").into(),
                     None => "#".into(),
@@ -469,39 +470,6 @@ fn rewrite_board_url(url: &str, token: &str) -> Option<String> {
     let id = Uuid::parse_str(id).ok()?;
     // Share tokens are URL-safe by construction (see knot-storage::share_tokens).
     Some(format!("/p/{token}/boards/{id}/svg"))
-}
-
-/// If `url` matches the sentinel `knot://doc/<uuid>`, return the target
-/// doc id. Otherwise return `None`.
-fn parse_doc_link(url: &str) -> Option<Uuid> {
-    use knot_markdown::DOC_URL_PREFIX;
-    let rest = url.strip_prefix(DOC_URL_PREFIX)?;
-    // Strip an optional trailing slash / fragment / query.
-    let id_part = rest.split(['?', '#', '/']).next().unwrap_or(rest);
-    Uuid::parse_str(id_part).ok()
-}
-
-/// Walk the markdown source for `knot://doc/<uuid>` link targets so we can
-/// resolve them via the share-token store before rendering. Image URLs that
-/// happen to match the sentinel shape are ignored (board sentinels use a
-/// different prefix; doc images would not).
-fn collect_doc_link_targets(md: &str) -> Vec<Uuid> {
-    use pulldown_cmark::{Event, Options, Parser, Tag};
-    let mut opts = Options::empty();
-    opts.insert(Options::ENABLE_STRIKETHROUGH);
-    opts.insert(Options::ENABLE_TABLES);
-    opts.insert(Options::ENABLE_TASKLISTS);
-    let mut out: Vec<Uuid> = Vec::new();
-    let mut seen: std::collections::HashSet<Uuid> = std::collections::HashSet::new();
-    for ev in Parser::new_ext(md, opts) {
-        if let Event::Start(Tag::Link { dest_url, .. }) = ev
-            && let Some(id) = parse_doc_link(&dest_url)
-            && seen.insert(id)
-        {
-            out.push(id);
-        }
-    }
-    out
 }
 
 /// If `url` matches `/api/blobs/<uuid>`, rewrite it to the token-gated public
@@ -988,34 +956,6 @@ mod tests {
             html.contains(&format!("/p/tok/blobs/{id}")),
             "expected rewritten URL in: {html}"
         );
-    }
-
-    #[test]
-    fn parse_doc_link_matches_sentinel() {
-        let id = Uuid::new_v4();
-        let url = format!("knot://doc/{id}");
-        assert_eq!(parse_doc_link(&url), Some(id));
-    }
-
-    #[test]
-    fn parse_doc_link_ignores_other_urls() {
-        assert!(parse_doc_link("https://example.com").is_none());
-        assert!(parse_doc_link("knot://doc/not-a-uuid").is_none());
-        assert!(parse_doc_link("knot://board/aaaa").is_none());
-    }
-
-    #[test]
-    fn collect_doc_link_targets_dedupes() {
-        let a = Uuid::new_v4();
-        let b = Uuid::new_v4();
-        let md = format!(
-            "[a](knot://doc/{a})\n[a-dup](knot://doc/{a})\n[b](knot://doc/{b})\n[ext](https://example.com)\n"
-        );
-        let mut got = collect_doc_link_targets(&md);
-        got.sort();
-        let mut want = vec![a, b];
-        want.sort();
-        assert_eq!(got, want);
     }
 
     #[test]

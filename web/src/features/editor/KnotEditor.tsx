@@ -13,12 +13,13 @@ import {
 import * as Y from "yjs";
 import { useNavigate } from "react-router-dom";
 
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 
 import { useSession } from "../../auth/SessionContext";
 import { colorFor } from "../../components/ui/Avatar";
 import { blobsApi } from "../../lib/blobs.api";
 import { commentsApi } from "../../lib/comments.api";
+import { shortLinksApi } from "../../lib/shortLinks.api";
 import { suggestionsApi, type SuggestionWithReplies } from "../../lib/suggestions.api";
 import { useUi } from "../../stores/ui";
 
@@ -49,6 +50,7 @@ import {
 } from "./SuggestionsHighlightExtension";
 import { KnotProvider, type CommentChangeMsg, type ProviderStatus } from "./KnotProvider";
 import { looksLikeMarkdown, markdownToHtml } from "./markdownPaste";
+import { PASTED_PAGE_LINKS_META } from "./PastedPageLinksExtension";
 import { type KnotEditorHandle, placeCaretAtReadingLine, revealCaretBelowBand } from "./readingCaret";
 import { useReadableDocIds } from "./readableDocIds";
 import { abortableWait, uploadFiles } from "./uploadFiles";
@@ -144,6 +146,17 @@ export function KnotEditor({
 
 const IMAGE_RE = /^image\/(png|jpe?g|gif|webp)$/;
 function isImageType(t: string): boolean { return IMAGE_RE.test(t); }
+
+/** A page's title from the lists the client already holds (the ones the
+ *  readable set is built from), or null when none has it yet. */
+function cachedPageTitle(qc: QueryClient, id: string): string | null {
+  for (const key of ["docs", "templates", "archive"]) {
+    const listed = qc.getQueryData<{ ok: { id: string; title: string }[] } | { error: unknown }>([key]);
+    const page = listed && "ok" in listed ? listed.ok.find((entry) => entry.id === id) : undefined;
+    if (page) return page.title;
+  }
+  return null;
+}
 
 function EditorBody({
   pair,
@@ -352,6 +365,21 @@ function EditorBody({
             email: m.email,
           }));
         },
+        // A pasted link to a page of this knot becomes a page link. Both
+        // functions read live data: the editor keeps the options it was
+        // created with.
+        pastedPageLinks: {
+          origin: window.location.origin,
+          getPageTitle: (id) => cachedPageTitle(qc, id),
+          resolveShortCode: async (code) => {
+            try {
+              const r = await shortLinksApi.resolve(code);
+              return "ok" in r ? r.ok.doc_id : null;
+            } catch {
+              return null;
+            }
+          },
+        },
         // `[[` page links: the sidebar's doc list (readable, not archived,
         // no templates), and for editors of this page a subpage on the fly.
         // The server checks the right to add a subpage here either way.
@@ -432,7 +460,9 @@ function EditorBody({
           if (ed.isActive("table") && html.includes("<table")) {
             view.pasteHTML(ed.isActive("table_header") ? html : html.replace(/<(\/?)th\b/g, "<$1td"));
           } else {
-            ed.chain().focus().insertContent(html).run();
+            // insertContent is no paste to ProseMirror; the meta tells the
+            // pasted-page-links step it is one.
+            ed.chain().focus().insertContent(html).setMeta(PASTED_PAGE_LINKS_META, true).run();
           }
           notify("info", "Pasted as Markdown");
           return true;

@@ -12,6 +12,7 @@ pub mod favorites;
 pub mod grant_store;
 pub mod invalidations;
 pub mod lexorank;
+pub mod links;
 pub mod markdown_cache;
 pub mod move_to_subpage;
 pub mod notifications;
@@ -45,6 +46,7 @@ pub use favorites::{
     AddOutcome, FAVORITES_LIMIT, Favorite, FavoriteStore, FavoriteStoreError, PgFavoriteStore,
 };
 pub use grant_store::{ChainNode, Grant, GrantStore, GrantStoreError, PgGrantStore};
+pub use links::{LinkStore, LinkStoreError, PgLinkStore};
 pub use markdown_cache::{
     MarkdownCacheEntry, MarkdownCacheError, MarkdownCacheStore, PgMarkdownCache,
     STALE_RENDERER_VERSION,

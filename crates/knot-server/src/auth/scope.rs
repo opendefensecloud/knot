@@ -204,6 +204,8 @@ pub const SUBTREE_OK: &[(Method, &str)] = &[
     (Method::GET, "/api/docs"),
     (Method::POST, "/api/docs"),
     (Method::GET, "/api/search"),
+    // Pairs of ids, both ends filtered by Visibility; no page content.
+    (Method::GET, "/api/graph"),
     (Method::GET, "/api/workspace/tasks"),
     // Workspace id, slug, name, role, retention: no page content.
     (Method::GET, "/api/workspace"),

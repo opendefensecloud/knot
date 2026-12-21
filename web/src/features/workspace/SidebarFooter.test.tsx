@@ -31,6 +31,7 @@ describe("SidebarFooter", () => {
     renderFooter("viewer");
     expect(await screen.findByText("Marco")).toBeTruthy();
     expect(screen.getByTestId("sidebar-templates")).toHaveAttribute("href", "/templates");
+    expect(screen.getByTestId("sidebar-graph")).toHaveAttribute("href", "/graph");
     expect(screen.getByTestId("sidebar-members")).toHaveAttribute("href", "/members");
     expect(screen.getByTestId("sidebar-settings")).toHaveAttribute("href", "/settings");
   });
@@ -51,6 +52,7 @@ describe("SidebarFooter", () => {
     await screen.findByText("Marco");
     for (const [id, label] of [
       ["sidebar-templates", "Templates"],
+      ["sidebar-graph", "Graph"],
       ["sidebar-archive", "Archive"],
       ["sidebar-members", "Members"],
       ["sidebar-settings", "Settings"],

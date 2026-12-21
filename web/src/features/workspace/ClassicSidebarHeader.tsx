@@ -1,4 +1,4 @@
-import { Archive, Bell, CheckSquare, LayoutTemplate, Search, Settings, Users } from "lucide-react";
+import { Archive, Bell, CheckSquare, LayoutTemplate, Search, Settings, Users, Waypoints } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
@@ -109,6 +109,13 @@ export function ClassicSidebarHeader() {
           className="inline-flex items-center gap-2 h-7 px-2 rounded text-[13px] text-fg-muted hover:text-fg hover:bg-muted transition-colors ease-swift duration-150"
         >
           <LayoutTemplate size={14} aria-hidden /> Templates
+        </Link>
+        <Link
+          to="/graph"
+          data-testid="sidebar-graph"
+          className="inline-flex items-center gap-2 h-7 px-2 rounded text-[13px] text-fg-muted hover:text-fg hover:bg-muted transition-colors ease-swift duration-150"
+        >
+          <Waypoints size={14} aria-hidden /> Graph
         </Link>
         {canSeeArchive && (
           <Link
