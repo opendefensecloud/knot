@@ -34,6 +34,31 @@ export function pasteEvent(): ClipboardEvent {
   return new Event("paste") as ClipboardEvent;
 }
 
+/**
+ * A paste event with a stub clipboardData: `types` lists "text/html",
+ * "text/plain" and "Files" for what is given, `getData` answers them (""
+ * otherwise), `files` the files. Cancelable, so `defaultPrevented` shows
+ * whether a handler took it.
+ */
+export function clipboardPasteEvent(contents: { text?: string; html?: string; files?: File[] }): ClipboardEvent {
+  const types: string[] = [];
+  if (contents.html !== undefined) types.push("text/html");
+  if (contents.text !== undefined) types.push("text/plain");
+  if (contents.files !== undefined) types.push("Files");
+  const clipboardData = {
+    types,
+    files: contents.files ?? [],
+    getData: (format: string) => {
+      if (format === "text/html") return contents.html ?? "";
+      if (format === "text/plain") return contents.text ?? "";
+      return "";
+    },
+  };
+  const event = new Event("paste", { cancelable: true });
+  Object.defineProperty(event, "clipboardData", { value: clipboardData });
+  return event as ClipboardEvent;
+}
+
 export function placeSelection(bound: BoundEditor, from: number, to: number = from) {
   const { state } = bound.editor;
   bound.editor.view.dispatch(state.tr.setSelection(TextSelection.create(state.doc, from, to)));
@@ -56,5 +81,17 @@ export function linkRuns(bound: BoundEditor): LinkRun[] {
     if (previousRun && previousRun.href === href) previousRun.text += inline.text ?? "";
     else runs.push({ text: inline.text ?? "", href });
   }
+  return runs;
+}
+
+/** Every text node's run in the document, in order (moved from PastedPageLinksExtension.test.ts). */
+export function allLinkRuns(bound: BoundEditor): LinkRun[] {
+  const runs: LinkRun[] = [];
+  bound.editor.state.doc.descendants((node) => {
+    if (!node.isText) return true;
+    const link = node.marks.find((mark) => mark.type.name === "link");
+    runs.push({ text: node.text ?? "", href: link ? (link.attrs.href as string) : null });
+    return false;
+  });
   return runs;
 }

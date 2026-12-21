@@ -17,6 +17,7 @@
  */
 
 import { Editor } from "@tiptap/core";
+import type { EditorProps } from "@tiptap/pm/view";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 
@@ -70,6 +71,8 @@ export function mountBoundEditor(
     editable?: boolean;
     pastedPageLinks?: Partial<PastedPageLinksOptions>;
     readableDocIds?: ReadonlySet<string> | null;
+    /** ProseMirror props beside the extensions', as KnotEditor passes its own. */
+    editorProps?: EditorProps;
   } = {},
 ): BoundEditor {
   const ydoc = new Y.Doc();
@@ -86,6 +89,8 @@ export function mountBoundEditor(
       user: opts.user ?? { name: "Test User", color: "#336699" },
       pastedPageLinks: { ...DEFAULT_PASTED_PAGE_LINKS, ...opts.pastedPageLinks },
     }),
+    // Tiptap reads `editorProps.dispatchTransaction` without a guard.
+    editorProps: opts.editorProps ?? {},
   });
   if (opts.readableDocIds !== undefined) setReadableDocIds(editor, opts.readableDocIds);
 
