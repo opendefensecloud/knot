@@ -1,6 +1,15 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { X } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import { Link, useNavigate } from "react-router-dom";
 
 import { IconButton } from "../../components/ui/IconButton";
@@ -19,9 +28,15 @@ const TABBABLE =
 function tabbables(root: HTMLElement): HTMLElement[] {
   return (
     Array.from(root.querySelectorAll<HTMLElement>(TABBABLE))
-      .filter((el) => (typeof el.checkVisibility === "function" ? el.checkVisibility() : true))
+      .filter((el) =>
+        typeof el.checkVisibility === "function" ? el.checkVisibility() : true,
+      )
       // Browsers answer in document order; jsdom groups by selector part.
-      .sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))
+      .sort((a, b) =>
+        a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING
+          ? -1
+          : 1,
+      )
   );
 }
 
@@ -44,7 +59,13 @@ function Message({ children }: { children: ReactNode }) {
  * the map. Shell and focus behaviour as `HistoryDrawer`. Opening another page
  * navigates and leaves the drawer open, centred on that page.
  */
-export function GraphDrawer({ docId, onClose }: { docId: string; onClose: () => void }) {
+export function GraphDrawer({
+  docId,
+  onClose,
+}: {
+  docId: string;
+  onClose: () => void;
+}) {
   const { status, graph, retry } = useGraphData();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -60,11 +81,27 @@ export function GraphDrawer({ docId, onClose }: { docId: string; onClose: () => 
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  // The page the latest click is waiting to open; a pending navigation only
+  // goes ahead while it is still this one.
+  const pendingPageRef = useRef<string | null>(null);
+  useEffect(
+    () => () => {
+      pendingPageRef.current = null;
+    },
+    [],
+  );
+  const close = useCallback(() => {
+    pendingPageRef.current = null;
+    onClose();
+  }, [onClose]);
 
   // Focus moves in on open and back to the opener (the Graph button) on
   // close, however the drawer closes.
   useEffect(() => {
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const opener =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
     closeRef.current?.focus();
     return () => {
       if (opener?.isConnected) opener.focus();
@@ -78,13 +115,19 @@ export function GraphDrawer({ docId, onClose }: { docId: string; onClose: () => 
     if (panel && !panel.contains(document.activeElement)) panel.focus();
   }, [docId]);
 
-  const colours = useMemo(() => (graph ? sectionColours(graph) : undefined), [graph]);
-  const local = useMemo(() => (graph ? neighbourhood(graph, docId, depth) : null), [graph, docId, depth]);
+  const colours = useMemo(
+    () => (graph ? sectionColours(graph) : undefined),
+    [graph],
+  );
+  const local = useMemo(
+    () => (graph ? neighbourhood(graph, docId, depth) : null),
+    [graph, docId, depth],
+  );
 
   // Fetch the page before navigating: without it `DocPage` shows its loading
-  // state, which unmounts this drawer. `docsApi.get` reports a 403/404 as a
-  // value, so the prefetch settles either way; a network failure must not
-  // leave the drawer stuck, so navigate regardless.
+  // state, which unmounts this drawer. The prefetch settles either way, so a
+  // failure still navigates (DocPage shows its own error), unless the drawer
+  // was closed or another page was clicked meanwhile.
   const openPage = useCallback(
     async (id: string, newTab: boolean) => {
       if (newTab) {
@@ -92,11 +135,16 @@ export function GraphDrawer({ docId, onClose }: { docId: string; onClose: () => 
         return;
       }
       if (id === docId) return;
-      try {
-        await queryClient.prefetchQuery({ queryKey: ["doc", id], queryFn: () => docsApi.get(id) });
-      } catch {
-        // DocPage loads the page itself and shows its own error.
-      }
+      pendingPageRef.current = id;
+      // The prefetch never rejects; `retry: false` keeps a network failure
+      // from holding the click for the app's retry back-off.
+      await queryClient.prefetchQuery({
+        queryKey: ["doc", id],
+        queryFn: () => docsApi.get(id),
+        retry: false,
+      });
+      if (pendingPageRef.current !== id) return;
+      pendingPageRef.current = null;
       void navigate(`/doc/${id}`);
     },
     [docId, navigate, queryClient],
@@ -105,7 +153,7 @@ export function GraphDrawer({ docId, onClose }: { docId: string; onClose: () => 
   function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
     if (e.key === "Escape") {
       e.stopPropagation();
-      onClose();
+      close();
       return;
     }
     if (e.key !== "Tab" || !panelRef.current) return;
@@ -169,7 +217,11 @@ export function GraphDrawer({ docId, onClose }: { docId: string; onClose: () => 
           )}
         </div>
         <div className="px-4 py-3">
-          <LinkLists graph={graph} id={docId} onOpen={(id) => void openPage(id, false)} />
+          <LinkLists
+            graph={graph}
+            id={docId}
+            onOpen={(id) => void openPage(id, false)}
+          />
         </div>
       </>
     );
@@ -177,7 +229,11 @@ export function GraphDrawer({ docId, onClose }: { docId: string; onClose: () => 
 
   return (
     <>
-      <div data-testid="graph-backdrop" className="fixed inset-0 z-40 bg-black/30" onClick={onClose} />
+      <div
+        data-testid="graph-backdrop"
+        className="fixed inset-0 z-40 bg-black/30"
+        onClick={close}
+      />
       <div
         ref={panelRef}
         role="dialog"
@@ -191,7 +247,10 @@ export function GraphDrawer({ docId, onClose }: { docId: string; onClose: () => 
         className="fixed right-0 top-0 h-dvh z-40 w-[min(1100px,92vw)] max-md:w-full bg-surface border-l border-border shadow-xl flex flex-col outline-none"
       >
         <header className="flex items-center gap-2 px-4 py-3 border-b border-border">
-          <h2 id={titleId} className="m-0 flex-1 text-base font-semibold text-fg">
+          <h2
+            id={titleId}
+            className="m-0 flex-1 text-base font-semibold text-fg"
+          >
             {copy.title}
           </h2>
           <div className="inline-flex overflow-hidden rounded border border-border">
@@ -214,7 +273,13 @@ export function GraphDrawer({ docId, onClose }: { docId: string; onClose: () => 
               {copy.depth2}
             </button>
           </div>
-          <IconButton ref={closeRef} data-testid="graph-close" label="Close" size="sm" onClick={onClose}>
+          <IconButton
+            ref={closeRef}
+            data-testid="graph-close"
+            label="Close"
+            size="sm"
+            onClick={close}
+          >
             <X size={14} aria-hidden />
           </IconButton>
         </header>

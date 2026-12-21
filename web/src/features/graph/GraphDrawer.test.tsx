@@ -1,5 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -29,10 +36,21 @@ function doc(id: string, title: string): Doc {
 }
 
 const json = (body: unknown, status = 200) =>
-  Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } }));
+  Promise.resolve(
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    }),
+  );
 
 // a -> b -> e ; c -> a ; d alone
-const DOCS = [doc("a", "Alpha"), doc("b", "Beta"), doc("c", "Gamma"), doc("d", "Delta"), doc("e", "Epsilon")];
+const DOCS = [
+  doc("a", "Alpha"),
+  doc("b", "Beta"),
+  doc("c", "Gamma"),
+  doc("d", "Delta"),
+  doc("e", "Epsilon"),
+];
 const LINKS: [string, string][] = [
   ["a", "b"],
   ["c", "a"],
@@ -46,10 +64,17 @@ function stubFetch({ graphStatus = (): number => 200 } = {}) {
       const status = graphStatus();
       return status === 200
         ? json({ links: LINKS })
-        : json({ error: { code: "internal", message: "boom", details: {} } }, status);
+        : json(
+            { error: { code: "internal", message: "boom", details: {} } },
+            status,
+          );
     }
     const single = /\/api\/docs\/([^/]+)$/.exec(url);
-    if (single) return json(DOCS.find((d) => d.id === single[1]) ?? {}, single ? 200 : 404);
+    if (single)
+      return json(
+        DOCS.find((d) => d.id === single[1]) ?? {},
+        single ? 200 : 404,
+      );
     return json({}, 404);
   });
   vi.stubGlobal("fetch", stub);
@@ -58,7 +83,9 @@ function stubFetch({ graphStatus = (): number => 200 } = {}) {
 
 function LocationProbe() {
   const location = useLocation();
-  return <div data-testid="location">{location.pathname + location.search}</div>;
+  return (
+    <div data-testid="location">{location.pathname + location.search}</div>
+  );
 }
 
 function newClient() {
@@ -94,7 +121,11 @@ describe("GraphDrawer", () => {
       const [open, setOpen] = useState(false);
       return (
         <>
-          <button type="button" data-testid="open-graph" onClick={() => setOpen(true)}>
+          <button
+            type="button"
+            data-testid="open-graph"
+            onClick={() => setOpen(true)}
+          >
             Graph
           </button>
           {open && <GraphDrawer docId="a" onClose={() => setOpen(false)} />}
@@ -150,13 +181,28 @@ describe("GraphDrawer", () => {
     renderDrawer("a");
     const canvas = await screen.findByRole("img");
     expect(canvas).toHaveAttribute("aria-label", "3 pages, 2 links");
-    expect(screen.getByTestId("graph-depth-1")).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByTestId("graph-depth-2")).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("graph-depth-1")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("graph-depth-2")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
 
     fireEvent.click(screen.getByTestId("graph-depth-2"));
-    expect(screen.getByRole("img")).toHaveAttribute("aria-label", "4 pages, 3 links");
-    expect(screen.getByTestId("graph-depth-2")).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByTestId("graph-depth-1")).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("img")).toHaveAttribute(
+      "aria-label",
+      "4 pages, 3 links",
+    );
+    expect(screen.getByTestId("graph-depth-2")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("graph-depth-1")).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
   });
 
   it("Open full map links to /graph?focus=<id>", async () => {
@@ -172,8 +218,12 @@ describe("GraphDrawer", () => {
     const { client } = renderDrawer("a");
     const list = await screen.findByTestId("graph-links-to");
     fireEvent.click(within(list).getByRole("link", { name: "Beta" }));
-    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/doc/b"));
-    expect(stub.mock.calls.some(([url]) => String(url).endsWith("/api/docs/b"))).toBe(true);
+    await waitFor(() =>
+      expect(screen.getByTestId("location")).toHaveTextContent("/doc/b"),
+    );
+    expect(
+      stub.mock.calls.some(([url]) => String(url).endsWith("/api/docs/b")),
+    ).toBe(true);
     expect(client.getQueryData(["doc", "b"])).toBeDefined();
     expect(screen.getByTestId("graph-drawer")).toBeInTheDocument();
   });
@@ -183,10 +233,14 @@ describe("GraphDrawer", () => {
     const open = vi.spyOn(window, "open").mockReturnValue(null);
     renderDrawer("a");
     const list = await screen.findByTestId("graph-links-to");
-    fireEvent.click(within(list).getByRole("link", { name: "Beta" }), { ctrlKey: true });
+    fireEvent.click(within(list).getByRole("link", { name: "Beta" }), {
+      ctrlKey: true,
+    });
     expect(screen.getByTestId("location")).toHaveTextContent("/");
     expect(screen.getByTestId("location").textContent).toBe("/");
-    expect(stub.mock.calls.some(([url]) => String(url).endsWith("/api/docs/b"))).toBe(false);
+    expect(
+      stub.mock.calls.some(([url]) => String(url).endsWith("/api/docs/b")),
+    ).toBe(false);
     expect(open).not.toHaveBeenCalled();
   });
 
@@ -195,12 +249,98 @@ describe("GraphDrawer", () => {
     renderDrawer("a");
     const list = await screen.findByTestId("graph-links-to");
     stub.mockImplementation((url: string) => {
-      if (String(url).endsWith("/api/docs/b")) return Promise.reject(new TypeError("network"));
+      if (String(url).endsWith("/api/docs/b"))
+        return Promise.reject(new TypeError("network"));
       return json({}, 404);
     });
     fireEvent.click(within(list).getByRole("link", { name: "Beta" }));
-    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/doc/b"));
+    await waitFor(() =>
+      expect(screen.getByTestId("location")).toHaveTextContent("/doc/b"),
+    );
     expect(screen.getByTestId("graph-drawer")).toBeInTheDocument();
+  });
+
+  it("does not navigate after the drawer is closed while the prefetch is pending", async () => {
+    const stub = stubFetch();
+    renderDrawer("a");
+    const list = await screen.findByTestId("graph-links-to");
+    let release: () => void = () => {};
+    stub.mockImplementation((url: string) => {
+      if (String(url).endsWith("/api/docs/b")) {
+        return new Promise<Response>((resolve) => {
+          release = () =>
+            resolve(new Response(JSON.stringify(DOCS[1]), { status: 200 }));
+        });
+      }
+      return json({}, 404);
+    });
+    fireEvent.click(within(list).getByRole("link", { name: "Beta" }));
+    fireEvent.keyDown(screen.getByTestId("graph-drawer"), { key: "Escape" });
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByTestId("location").textContent).toBe("/");
+  });
+
+  it("does not navigate after unmount while the prefetch is pending", async () => {
+    const stub = stubFetch();
+    const client = newClient();
+    function Host({ open }: { open: boolean }) {
+      return (
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            {open && <GraphDrawer docId="a" onClose={() => {}} />}
+            <LocationProbe />
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+    }
+    const view = render(<Host open />);
+    const list = await screen.findByTestId("graph-links-to");
+    let release: () => void = () => {};
+    stub.mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          release = () =>
+            resolve(new Response(JSON.stringify(DOCS[1]), { status: 200 }));
+        }),
+    );
+    fireEvent.click(within(list).getByRole("link", { name: "Beta" }));
+    view.rerender(<Host open={false} />);
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByTestId("location").textContent).toBe("/");
+  });
+
+  it("the latest click wins when prefetches settle out of order", async () => {
+    const stub = stubFetch();
+    renderDrawer("a");
+    const list = await screen.findByTestId("graph-links-to");
+    const releases: Record<string, () => void> = {};
+    stub.mockImplementation((url: string) => {
+      const single = /\/api\/docs\/([^/]+)$/.exec(String(url));
+      if (!single) return json({}, 404);
+      return new Promise<Response>((resolve) => {
+        releases[single[1]!] = () =>
+          resolve(
+            new Response(JSON.stringify(DOCS.find((d) => d.id === single[1])), {
+              status: 200,
+            }),
+          );
+      });
+    });
+    fireEvent.click(within(list).getByRole("link", { name: "Beta" }));
+    fireEvent.click(
+      within(screen.getByTestId("graph-linked-from")).getByRole("link", {
+        name: "Gamma",
+      }),
+    );
+    releases["c"]!();
+    await waitFor(() =>
+      expect(screen.getByTestId("location")).toHaveTextContent("/doc/c"),
+    );
+    releases["b"]!();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByTestId("location")).toHaveTextContent("/doc/c");
   });
 
   it("recentres on the new page, keeps the depth, and keeps focus in the drawer", async () => {
@@ -217,27 +357,48 @@ describe("GraphDrawer", () => {
     }
     const view = render(<Host docId="a" />);
     fireEvent.click(await screen.findByTestId("graph-depth-2"));
-    const link = within(screen.getByTestId("graph-links-to")).getByRole("link", { name: "Beta" });
+    const link = within(screen.getByTestId("graph-links-to")).getByRole(
+      "link",
+      { name: "Beta" },
+    );
     link.focus();
     view.rerender(<Host docId="e" />);
-    await waitFor(() => expect(screen.getByRole("img")).toHaveAttribute("aria-label", "3 pages, 2 links"));
-    expect(screen.getByTestId("graph-depth-2")).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByTestId("graph-drawer").contains(document.activeElement)).toBe(true);
+    await waitFor(() =>
+      expect(screen.getByRole("img")).toHaveAttribute(
+        "aria-label",
+        "3 pages, 2 links",
+      ),
+    );
+    expect(screen.getByTestId("graph-depth-2")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(
+      screen.getByTestId("graph-drawer").contains(document.activeElement),
+    ).toBe(true);
   });
 
   it("says so when the page has no links, and the lists say None", async () => {
     stubFetch();
     renderDrawer("d");
-    expect(await screen.findByTestId("graph-page-empty")).toHaveTextContent(copy.pageNoLinks);
+    expect(await screen.findByTestId("graph-page-empty")).toHaveTextContent(
+      copy.pageNoLinks,
+    );
     expect(screen.queryByRole("img")).toBeNull();
-    expect(within(screen.getByTestId("graph-links-to")).getByText(copy.none)).toBeInTheDocument();
-    expect(within(screen.getByTestId("graph-linked-from")).getByText(copy.none)).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("graph-links-to")).getByText(copy.none),
+    ).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("graph-linked-from")).getByText(copy.none),
+    ).toBeInTheDocument();
   });
 
   it("treats a page missing from the graph as having no links", async () => {
     stubFetch();
     renderDrawer("zzz");
-    expect(await screen.findByTestId("graph-page-empty")).toHaveTextContent(copy.pageNoLinks);
+    expect(await screen.findByTestId("graph-page-empty")).toHaveTextContent(
+      copy.pageNoLinks,
+    );
     expect(screen.queryByTestId("graph-error")).toBeNull();
   });
 
@@ -245,7 +406,9 @@ describe("GraphDrawer", () => {
     let status = 500;
     stubFetch({ graphStatus: () => status });
     renderDrawer("a");
-    expect(await screen.findByTestId("graph-error")).toHaveTextContent(copy.loadError);
+    expect(await screen.findByTestId("graph-error")).toHaveTextContent(
+      copy.loadError,
+    );
     status = 200;
     fireEvent.click(screen.getByRole("button", { name: copy.retry }));
     expect(await screen.findByRole("img")).toBeInTheDocument();
