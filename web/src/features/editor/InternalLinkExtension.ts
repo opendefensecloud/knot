@@ -3,7 +3,8 @@
  * pages and navigates via react-router instead of a full page reload or a
  * new tab. Those are `knot://doc/<uuid>` sentinels and page *addresses*:
  * `<origin>/doc/<uuid>…` on the instance's own origin, or host-less
- * `/doc/<uuid>…` (`instancePageLink`). Also decorates page links,
+ * `/doc/<uuid>…` (`instancePageLink`). An address of the page already open
+ * with a `#<heading>` also scrolls to that heading. Also decorates page links,
  * @-mentions and date chips with a class (`knot-internal-link`,
  * `knot-mention`, `knot-datetime`) that prose.css styles as a pill.
  * ProseMirror renders the decoration as a span inside the link's `<a>`, so
@@ -33,6 +34,7 @@ import { type NavigateFunction } from "react-router-dom";
 
 import { instancePageLink } from "./knotUrl";
 import { RESTRICTED_PAGE_TITLE, shownTitle } from "./pageLinkCandidates";
+import { scrollToHeading } from "./scrollToHeading";
 
 export const DOC_HREF_PREFIX = "knot://doc/";
 const USER_HREF_PREFIX = "knot://user/";
@@ -81,6 +83,10 @@ export const InternalLinkExtension = Extension.create<InternalLinkOptions, Inter
     const options = this.options;
     const { navigate, origin } = options;
     const storage = this.storage;
+    // Whether `handleClickOn` already routed the current mouse gesture, so
+    // the `click` that ends it must not navigate a second time. Cleared on
+    // each mousedown and each click.
+    let routedOnMouseup = false;
     return [
       new Plugin<DecorationSet>({
         key: DECORATIONS_KEY,
@@ -95,23 +101,39 @@ export const InternalLinkExtension = Extension.create<InternalLinkOptions, Inter
           decorations(state) {
             return this.getState(state) ?? null;
           },
-          handleClickOn(_view, _pos, _node, _nodePos, event, _direct) {
+          handleClickOn(view, _pos, _node, _nodePos, event, _direct) {
             if (!navigate) return false;
             const path = routedPath(event, origin);
             if (path === null) return false;
             event.preventDefault();
-            void navigate(path);
+            routedOnMouseup = true;
+            openInApp(navigate, path, view.dom);
             return true;
           },
           handleDOMEvents: {
+            mousedown() {
+              routedOnMouseup = false;
+              return false;
+            },
             // ProseMirror runs `handleClickOn` from `mouseup`, and cancelling
             // that does not stop the browser following the link on `click`.
             // In view mode the editor is not contenteditable, so an address
             // with `target="_blank"` would open a second tab as well. Only
             // the links the router takes are cancelled; every other link
             // still opens as the browser opens it.
-            click(_view, event) {
-              if (navigate && routedPath(event, origin) !== null) event.preventDefault();
+            //
+            // Not every click comes through `handleClickOn`: Enter on a
+            // focused link (view mode) fires `click` alone (`detail` 0), and
+            // ProseMirror skips `handleClickOn` when the pointer moved
+            // between mousedown and mouseup. Those are routed here.
+            click(view, event) {
+              const routedAlready = routedOnMouseup && event.detail !== 0;
+              routedOnMouseup = false;
+              if (!navigate) return false;
+              const path = routedPath(event, origin);
+              if (path === null) return false;
+              event.preventDefault();
+              if (!routedAlready) openInApp(navigate, path, view.dom);
               return false;
             },
           },
@@ -120,6 +142,28 @@ export const InternalLinkExtension = Extension.create<InternalLinkOptions, Inter
     ];
   },
 });
+
+/** Opens `path` in-app. A `#<heading>` on the page already open also
+ *  scrolls there, as a table of contents link does: the route does not
+ *  change, so the editor's open-at-heading effect does not run again. */
+function openInApp(navigate: NavigateFunction, path: string, editorRoot: HTMLElement) {
+  void navigate(path);
+  const slug = headingOnOpenPage(path);
+  if (slug) scrollToHeading(slug, editorRoot);
+}
+
+/** The heading slug `path` names when it is the page already open plus a
+ *  hash; null otherwise (another page, a sub-route, no hash, bad escapes). */
+function headingOnOpenPage(path: string): string | null {
+  const { location } = window;
+  const target = new URL(path, location.origin);
+  if (!target.hash || target.pathname !== location.pathname || target.search !== location.search) return null;
+  try {
+    return decodeURIComponent(target.hash.slice(1)) || null;
+  } catch {
+    return null;
+  }
+}
 
 /** The in-app path a primary, unmodified click on `event.target` opens:
  *  `/doc/<id>` for a `knot://doc/<uuid>` link (as today), `link.path` for an

@@ -25,7 +25,10 @@ import * as Y from "yjs";
 import { mountBoundEditor, type BoundEditor } from "../../test/boundEditor";
 import { linkRuns, pasteEvent, placeSelection, typeText } from "../../test/editorInput";
 import { createExtensions } from "./extensions";
+import { scrollToHeading } from "./scrollToHeading";
 import { DEFAULT_PASTED_PAGE_LINKS } from "./PastedPageLinksExtension";
+
+vi.mock("./scrollToHeading", () => ({ scrollToHeading: vi.fn(() => null) }));
 
 const DOC = "knot://doc/0b8f1c1e-2c1a-4c55-9a39-2f0e6f7f0a11";
 const USER = "knot://user/5d6c7b8a-1111-4222-8333-944455556666";
@@ -277,6 +280,125 @@ describe("clicking internal links", () => {
     const foreignAnchor = editor.view.dom.querySelector("a");
     expect(foreignAnchor).not.toBeNull();
     expect(nativeClick(foreignAnchor!).defaultPrevented).toBe(false);
+  });
+
+  /** The click the browser fires itself; `detail` 0 is a keyboard
+   *  activation (Enter on a focused link), 1 a mouse click. */
+  function nativeClick(target: Element, init: MouseEventInit = {}) {
+    const event = new MouseEvent("click", { button: 0, bubbles: true, cancelable: true, ...init });
+    target.dispatchEvent(event);
+    return event;
+  }
+
+  it("opens a page address activated from the keyboard in view mode", () => {
+    // Enter on a focused link fires only `click`: no mousedown or mouseup,
+    // so `handleClickOn` never runs and the click itself must route.
+    const navigate = vi.fn();
+    editor = mount(navigate, () => "Roadmap");
+    editor.setEditable(false);
+    const address = `${window.location.origin}/doc/${ID}`;
+    editor.commands.setContent(linkParagraph(address, address));
+    const pageAnchor = editor.view.dom.querySelector("a");
+    expect(pageAnchor).not.toBeNull();
+
+    expect(nativeClick(pageAnchor!, { detail: 0 }).defaultPrevented).toBe(true);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith(`/doc/${ID}`);
+  });
+
+  it("opens a page address on a mouse click ProseMirror did not route", () => {
+    // ProseMirror skips `handleClickOn` when the pointer moved between
+    // mousedown and mouseup; the browser still fires `click`.
+    const navigate = vi.fn();
+    editor = mount(navigate);
+    editor.setEditable(false);
+    editor.commands.setContent(linkParagraph("the roadmap", `${window.location.origin}/doc/${ID}`));
+    const pageAnchor = editor.view.dom.querySelector("a");
+    expect(pageAnchor).not.toBeNull();
+
+    expect(nativeClick(pageAnchor!, { detail: 1 }).defaultPrevented).toBe(true);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith(`/doc/${ID}`);
+  });
+
+  it("navigates once when ProseMirror routed the click on mouseup", () => {
+    const navigate = vi.fn();
+    editor = mount(navigate);
+    editor.setEditable(false);
+    editor.commands.setContent(linkParagraph("the roadmap", `${window.location.origin}/doc/${ID}`));
+    const pageAnchor = editor.view.dom.querySelector("a");
+    expect(pageAnchor).not.toBeNull();
+
+    expect(clickOn(editor.view, pageAnchor!, 3, { detail: 1 })).toBe(true);
+    expect(nativeClick(pageAnchor!, { detail: 1 }).defaultPrevented).toBe(true);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith(`/doc/${ID}`);
+
+    // The next gesture, from the keyboard, routes again.
+    expect(nativeClick(pageAnchor!, { detail: 0 }).defaultPrevented).toBe(true);
+    expect(navigate).toHaveBeenCalledTimes(2);
+  });
+
+  it("routes a keyboard activation even after a routed mouseup that fired no click", () => {
+    // A mouseup off the element pressed fires no `click`; the routed flag
+    // it leaves must not swallow the next keyboard activation.
+    const navigate = vi.fn();
+    editor = mount(navigate);
+    editor.setEditable(false);
+    editor.commands.setContent(linkParagraph("the roadmap", `${window.location.origin}/doc/${ID}`));
+    const pageAnchor = editor.view.dom.querySelector("a");
+    expect(pageAnchor).not.toBeNull();
+
+    expect(clickOn(editor.view, pageAnchor!, 3, { detail: 1 })).toBe(true);
+    expect(nativeClick(pageAnchor!, { detail: 0 }).defaultPrevented).toBe(true);
+    expect(navigate).toHaveBeenCalledTimes(2);
+  });
+
+  describe("an address of the page already open, with a hash", () => {
+    const openPath = `/doc/${ID}`;
+    let previousUrl = "";
+
+    afterEach(() => {
+      window.history.replaceState(null, "", previousUrl);
+      vi.mocked(scrollToHeading).mockClear();
+    });
+
+    function mountOnOpenPage(navigate: (to: string) => void, href: string): HTMLAnchorElement {
+      previousUrl = window.location.href;
+      window.history.replaceState(null, "", openPath);
+      editor = mount(navigate);
+      editor.setEditable(false);
+      editor.commands.setContent(linkParagraph("Setup", href));
+      const anchor = editor.view.dom.querySelector("a");
+      if (!anchor) throw new Error("no <a> rendered");
+      return anchor;
+    }
+
+    it("scrolls to the heading on a routed click, as a table of contents link does", () => {
+      // The route does not change, so the editor's open-at-#heading effect
+      // never runs again: the click has to scroll.
+      const navigate = vi.fn();
+      const anchor = mountOnOpenPage(navigate, `${window.location.origin}/doc/${ID}#set%20up`);
+
+      expect(clickOn(editor!.view, anchor, 3)).toBe(true);
+      expect(navigate).toHaveBeenCalledWith(`/doc/${ID}#set%20up`);
+      expect(scrollToHeading).toHaveBeenCalledExactlyOnceWith("set up", editor!.view.dom);
+    });
+
+    it("scrolls to the heading on a keyboard activation", () => {
+      const anchor = mountOnOpenPage(vi.fn(), `/doc/${ID}#setup`);
+
+      expect(nativeClick(anchor, { detail: 0 }).defaultPrevented).toBe(true);
+      expect(scrollToHeading).toHaveBeenCalledExactlyOnceWith("setup", editor!.view.dom);
+    });
+
+    it("does not scroll for another page's heading or a sub-route of this one", () => {
+      const other = "1a2b3c4d-0000-4000-8000-000000000000";
+      const anchor = mountOnOpenPage(vi.fn(), `/doc/${other}#setup`);
+      expect(clickOn(editor!.view, anchor, 3)).toBe(true);
+      editor!.commands.setContent(linkParagraph("perms", `/doc/${ID}/permissions#setup`));
+      const subRoute = editor!.view.dom.querySelector("a");
+      expect(clickOn(editor!.view, subRoute!, 3)).toBe(true);
+
+      expect(scrollToHeading).not.toHaveBeenCalled();
+    });
   });
 });
 
