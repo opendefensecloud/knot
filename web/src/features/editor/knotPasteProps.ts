@@ -6,8 +6,10 @@
  * - **files**: the clipboard holds files; they are uploaded and inserted, and
  *   the paste stops.
  * - **latch**: the keydown before it was Mod+Shift+V, "paste without
- *   formatting"; ProseMirror's own paste takes it. The latch is consumed on
- *   every paste.
+ *   formatting"; ProseMirror's own paste takes it. The latch is consumed by
+ *   every paste that is not a file paste: the files route returns before
+ *   reading it, so a Mod+Shift+V that pasted a file leaves it set for the
+ *   next paste (a known gap, kept as a follow-up).
  * - **HTML**: the clipboard has `text/html`; ProseMirror's own paste takes it,
  *   even when its plain-text twin looks like Markdown.
  * - **no editor, or in code**: no editor (KnotEditor is re-creating it), or
@@ -71,8 +73,9 @@ export function knotPasteProps(deps: KnotPasteDeps): Pick<EditorProps, "handlePa
         void uploadAndInsert(files);
         return true;
       }
-      // Consume the latch on every paste, so a plain-text paste never
-      // leaks its opt-out into the next one.
+      // Consume the latch on every paste that gets this far (a file paste
+      // has returned already), so a plain-text paste never leaks its
+      // opt-out into the next one.
       const plainOnly = plainPasteRef.current;
       plainPasteRef.current = false;
       if (plainOnly) return false;
