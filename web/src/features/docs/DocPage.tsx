@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Eye, FileCode, History, LayoutTemplate, Lock, MessageSquare, Pencil, ScrollText, Share2 } from "lucide-react";
+import { Eye, FileCode, History, LayoutTemplate, Lock, MessageSquare, Pencil, ScrollText, Share2, Waypoints } from "lucide-react";
 import {
   lazy,
   Suspense,
@@ -53,6 +53,9 @@ const loadKnotEditor = () => import("../editor/KnotEditor");
 const KnotEditor = lazy(() =>
   loadKnotEditor().then((m) => ({ default: m.KnotEditor })),
 );
+
+// Lazy, with its route's d3: the doc page's main chunk stays free of it.
+const GraphDrawer = lazy(() => import("../graph/GraphDrawer").then((m) => ({ default: m.GraphDrawer })));
 
 export function DocTitle({
   id,
@@ -108,6 +111,7 @@ export default function DocPage() {
     loadKnotEditor().catch(() => {});
   }, []);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [graphOpen, setGraphOpen] = useState(false);
   const [mdView, setMdView] = useState(false);
   // View mode by default — viewers are always read-only anyway; editors and
   // owners get a per-tab toggle (persisted in window.sessionStorage by doc id) so a
@@ -590,6 +594,11 @@ export default function DocPage() {
               <History size={16} aria-hidden />
             </IconButton>
           )}
+          {!archived && !meta.is_template && (
+            <IconButton data-testid="open-graph" label="Graph" onClick={() => setGraphOpen(true)}>
+              <Waypoints size={16} aria-hidden />
+            </IconButton>
+          )}
           {/* Editors and owners of this page, also while it is archived. A
               link, since it navigates; classes as IconButton md. */}
           {claimsEditShortcut && (
@@ -683,6 +692,11 @@ export default function DocPage() {
       <Outlet />
       {historyOpen && id && !archived && (
         <HistoryDrawer docId={id} canRestore={canEditDoc} onClose={() => setHistoryOpen(false)} />
+      )}
+      {graphOpen && id && !archived && !meta.is_template && (
+        <Suspense fallback={null}>
+          <GraphDrawer docId={id} onClose={() => setGraphOpen(false)} />
+        </Suspense>
       )}
       {commentSidebarOpen && id && !archived && <CommentSidebar docId={id} />}
       <span role="status" aria-live="polite" className="sr-only" data-testid="edit-mode-announcer">

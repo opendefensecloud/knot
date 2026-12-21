@@ -129,7 +129,7 @@ describe("DocPage — archived", () => {
     expect(within(banner).getByRole("button", { name: "Restore" })).toBeInTheDocument();
     expect(within(banner).queryByRole("button", { name: "Delete permanently" })).toBeNull();
     expect(screen.getByTestId("doc-title")).toHaveAttribute("readonly");
-    for (const control of ["toggle-edit-mode", "open-history", "open-comments", "doc-import-md", "doc-export"]) {
+    for (const control of ["toggle-edit-mode", "open-history", "open-graph", "open-comments", "doc-import-md", "doc-export"]) {
       expect(screen.queryByTestId(control), control).toBeNull();
     }
     expect(screen.getByTestId("toggle-markdown")).toBeInTheDocument();
@@ -180,6 +180,21 @@ describe("DocPage — archived", () => {
     expect(within(banner).getByRole("button", { name: "Delete permanently" })).toBeInTheDocument();
     expect(screen.queryByTestId("open-permissions")).toBeNull();
     expect(screen.queryByTestId("toggle-template")).toBeNull();
+  });
+
+  it("offers the graph on a live page, but not on a template", async () => {
+    vi.stubGlobal("fetch", server("viewer", { d1: [docBody("d1", "Runbook", "viewer", null)] }));
+    renderDoc("d1");
+    expect(await screen.findByTestId("open-graph")).toBeInTheDocument();
+    cleanup();
+
+    vi.stubGlobal(
+      "fetch",
+      server("editor", { d1: [docBody("d1", "Runbook", "editor", { is_template: true, archived: false })] }),
+    );
+    renderDoc("d1");
+    await screen.findByTestId("open-history");
+    expect(screen.queryByTestId("open-graph")).toBeNull();
   });
 
   it("points a subpage at the folder it went into the archive with", async () => {
