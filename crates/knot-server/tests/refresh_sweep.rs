@@ -17,10 +17,10 @@ use knot_markdown::RENDERER_VERSION;
 use knot_server::AppState;
 use knot_server::routes::api::markdown::{export_markdown_only, refresh_markdown_and_index};
 use knot_storage::{
-    AssignedTask, DocTask, DocTaskInput, LinkStore, LinkStoreError, MarkdownCacheEntry,
-    MarkdownCacheError, MarkdownCacheStore, PgLinkStore, PgMarkdownCache, PgSnapshotStore,
-    PgTaskStore, PgUpdatesStore, SnapshotStore, TaskStore, TaskStoreError, TaskWrite, UpdatesStore,
-    WorkspaceRole,
+    AssignedTask, DocTask, DocTaskInput, IndexSeq, IndexWrite, LinkStore, LinkStoreError,
+    MarkdownCacheEntry, MarkdownCacheError, MarkdownCacheStore, PgLinkStore, PgMarkdownCache,
+    PgSnapshotStore, PgTaskStore, PgUpdatesStore, SnapshotStore, TaskStore, TaskStoreError,
+    TaskWrite, UpdatesStore, WorkspaceRole,
 };
 use sqlx::PgPool;
 use tokio::sync::mpsc;
@@ -521,7 +521,8 @@ impl LinkStore for FlakyLinks {
         workspace_id: Uuid,
         source_doc_id: Uuid,
         targets: &[Uuid],
-    ) -> Result<(), LinkStoreError> {
+        seq: IndexSeq,
+    ) -> Result<IndexWrite, LinkStoreError> {
         if self
             .to_fail
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
@@ -531,7 +532,7 @@ impl LinkStore for FlakyLinks {
             return Err(LinkStoreError::Sqlx(sqlx::Error::PoolTimedOut));
         }
         self.inner
-            .replace_for_doc(workspace_id, source_doc_id, targets)
+            .replace_for_doc(workspace_id, source_doc_id, targets, seq)
             .await
     }
 

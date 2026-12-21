@@ -1,11 +1,15 @@
 //! Page-link index for the page graph. Links are derived from each page's
 //! Markdown: every time the reindex worker refreshes a page it calls
-//! `replace_for_doc` with the pages the text links to.
+//! `replace_for_doc` with the pages the text links to and the seq it
+//! rendered. The page's guard row (`index_seq`) makes a refresh that
+//! finishes after a newer one write nothing.
 
 use async_trait::async_trait;
 use sqlx::PgPool;
 use thiserror::Error;
 use uuid::Uuid;
+
+use crate::index_seq::{IndexSeq, IndexWrite, claim_index_write};
 
 #[derive(Debug, Error)]
 pub enum LinkStoreError {
@@ -15,14 +19,25 @@ pub enum LinkStoreError {
 
 #[async_trait]
 pub trait LinkStore: Send + Sync + 'static {
-    /// Replace the page's outgoing links. Keeps only targets that are pages
-    /// of `workspace_id` other than the source; duplicates collapse.
+    /// Replace the page's outgoing links with those of its render at `seq`.
+    /// Keeps only targets that are pages of `workspace_id` other than the
+    /// source; duplicates collapse.
+    ///
+    /// Locks the source page's row (FOR KEY SHARE) first, then its guard row
+    /// in `doc_index_seqs`, in one transaction with the write:
+    /// - `Written`: the links were replaced and the guard now holds `seq`.
+    /// - `Skipped`: a refresh of a later seq already wrote the page's
+    ///   indexes, so nothing was written. Not an error.
+    /// - `PageGone`: the source page no longer exists; nothing was written.
+    ///
+    /// A write at the seq the guard already holds is written again.
     async fn replace_for_doc(
         &self,
         workspace_id: Uuid,
         source_doc_id: Uuid,
         targets: &[Uuid],
-    ) -> Result<(), LinkStoreError>;
+        seq: IndexSeq,
+    ) -> Result<IndexWrite, LinkStoreError>;
 
     /// Every (source, target) pair whose two pages are alive, not templates
     /// and not in `hidden`.
@@ -50,8 +65,14 @@ impl LinkStore for PgLinkStore {
         workspace_id: Uuid,
         source_doc_id: Uuid,
         targets: &[Uuid],
-    ) -> Result<(), LinkStoreError> {
+        seq: IndexSeq,
+    ) -> Result<IndexWrite, LinkStoreError> {
         let mut tx = crate::begin(&self.pool).await?;
+        let claimed = claim_index_write(&mut tx, source_doc_id, seq).await?;
+        if claimed != IndexWrite::Written {
+            // Nothing written: dropping `tx` rolls it back.
+            return Ok(claimed);
+        }
         sqlx::query("DELETE FROM doc_links WHERE source_doc_id = $1")
             .bind(source_doc_id)
             .execute(&mut *tx)
@@ -68,7 +89,7 @@ impl LinkStore for PgLinkStore {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-        Ok(())
+        Ok(IndexWrite::Written)
     }
 
     async fn list_for_workspace(

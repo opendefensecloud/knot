@@ -61,6 +61,7 @@ const TABLES = [
   "doc_history_entries",
   "doc_history_heads",
   "doc_history_state",
+  "doc_index_seqs",
   "doc_links",
   "doc_markdown_cache",
   "doc_snapshots",

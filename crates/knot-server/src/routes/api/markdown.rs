@@ -26,6 +26,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use knot_crdt::{Engine, YrsEngine};
+use knot_storage::{IndexSeq, IndexWrite};
 use uuid::Uuid;
 
 use crate::AppState;
@@ -321,7 +322,8 @@ async fn render_and_index(
     if !newest || task_index == TaskIndex::Skip {
         return Ok(text);
     }
-    let links_ok = index_links(state, doc_id, &text).await;
+    let index_seq = IndexSeq::from_update_seq(seq);
+    let links_ok = index_links(state, doc_id, &text, index_seq).await;
     let tasks_ok = match (state.tasks.as_deref(), state.docs.as_deref()) {
         (Some(tasks), Some(docs)) => index_tasks(tasks, docs, doc_id, transient, task_index).await,
         _ => true,
@@ -338,10 +340,11 @@ async fn render_and_index(
     Ok(text)
 }
 
-/// Write the page's outgoing page links, read from its Markdown `markdown`.
-/// Returns whether they were written (true when there is no link store);
-/// failures are logged.
-async fn index_links(state: &AppState, doc_id: Uuid, markdown: &str) -> bool {
+/// Write the page's outgoing page links, read from its Markdown `markdown`,
+/// its render at `seq`. Returns false only when the write failed (logged):
+/// a write skipped because a later refresh had already written the links,
+/// or because the page is gone, is true, and so is having no link store.
+async fn index_links(state: &AppState, doc_id: Uuid, markdown: &str, seq: IndexSeq) -> bool {
     let (Some(links), Some(docs)) = (state.links.as_deref(), state.docs.as_deref()) else {
         return true;
     };
@@ -357,11 +360,39 @@ async fn index_links(state: &AppState, doc_id: Uuid, markdown: &str) -> bool {
         }
     };
     let targets = knot_markdown::links::doc_link_targets(markdown);
-    match links.replace_for_doc(workspace_id, doc_id, &targets).await {
-        Ok(()) => true,
+    match links
+        .replace_for_doc(workspace_id, doc_id, &targets, seq)
+        .await
+    {
+        Ok(outcome) => {
+            record_index_write(doc_id, "links", seq, outcome);
+            true
+        }
         Err(e) => {
             tracing::warn!(error=?e, %doc_id, "link reindex failed");
             false
+        }
+    }
+}
+
+/// Counts and logs an index write (`index`: `"links"` or `"tasks"`) that a
+/// refresh of a later seq had got ahead of, so a guard that skipped writes
+/// all the time would show. A page gone mid-refresh is only logged; a write
+/// that went through is the normal case.
+fn record_index_write(doc_id: Uuid, index: &'static str, seq: IndexSeq, outcome: IndexWrite) {
+    match outcome {
+        IndexWrite::Written => {}
+        IndexWrite::Skipped => {
+            metrics::counter!("knot_index_writes_skipped_total", "index" => index).increment(1);
+            tracing::debug!(
+                %doc_id,
+                index,
+                seq = seq.get(),
+                "index write skipped: a later refresh already wrote it"
+            );
+        }
+        IndexWrite::PageGone => {
+            tracing::debug!(%doc_id, index, "index write skipped: the page is gone");
         }
     }
 }
@@ -707,6 +738,24 @@ mod tests {
             ["knot_markdown_unknown_nodes_total"]
         );
         assert_eq!(counters.total.0.load(Ordering::Relaxed), 2);
+    }
+
+    /// Only a write that a later refresh got ahead of counts: a written one
+    /// is the normal case, and a page purged mid-refresh is no guard skip.
+    #[test]
+    fn a_skipped_index_write_is_counted_and_nothing_else_is() {
+        let counters = Counters::default();
+        let index_seq = IndexSeq::from_update_seq(5);
+        metrics::with_local_recorder(&counters, || {
+            record_index_write(Uuid::nil(), "links", index_seq, IndexWrite::Written);
+            record_index_write(Uuid::nil(), "links", index_seq, IndexWrite::PageGone);
+            record_index_write(Uuid::nil(), "links", index_seq, IndexWrite::Skipped);
+        });
+        assert_eq!(
+            *counters.names.lock().unwrap(),
+            ["knot_index_writes_skipped_total"]
+        );
+        assert_eq!(counters.total.0.load(Ordering::Relaxed), 1);
     }
 
     /// A page nested past the writer's depth limit counts under a counter

@@ -1,12 +1,20 @@
 //! Integration tests for `PgLinkStore`. Uses `knot_test_support::fresh_db`
 //! against the dev compose Postgres — never spawns a new container.
 
+use std::time::Duration;
+
 use knot_storage::{
-    DocStore, LinkStore, PgDocStore, PgLinkStore, PgUserStore, PgWorkspaceStore, UserStore,
-    WorkspaceRole, WorkspaceStore, sort_key_between,
+    DocStore, IndexSeq, IndexWrite, LinkStore, PgDocStore, PgLinkStore, PgUserStore,
+    PgWorkspaceStore, UserStore, WorkspaceRole, WorkspaceStore, sort_key_between,
 };
+use knot_test_support::locks::wait_for_lock_waits;
 use sqlx::PgPool;
 use uuid::Uuid;
+
+/// The guard seq of a write, from the `doc_updates.seq` its refresh rendered.
+fn seq(update_seq: i64) -> IndexSeq {
+    IndexSeq::from_update_seq(update_seq)
+}
 
 struct Fixture {
     pool: PgPool,
@@ -58,6 +66,15 @@ impl Fixture {
             .await
             .unwrap()
     }
+
+    /// The seq `doc`'s guard row holds, if it has one.
+    async fn index_seq(&self, doc: Uuid) -> Option<i64> {
+        sqlx::query_scalar("SELECT indexed_at_seq FROM doc_index_seqs WHERE doc_id = $1")
+            .bind(doc)
+            .fetch_optional(&self.pool)
+            .await
+            .unwrap()
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -65,7 +82,7 @@ async fn replace_sets_and_replaces_the_set() {
     let mut fx = Fixture::new().await;
     let (a, b, c) = (fx.page("A").await, fx.page("B").await, fx.page("C").await);
     fx.store
-        .replace_for_doc(fx.workspace_id, a, &[b, c])
+        .replace_for_doc(fx.workspace_id, a, &[b, c], seq(0))
         .await
         .unwrap();
     let mut both = fx.links().await;
@@ -75,7 +92,7 @@ async fn replace_sets_and_replaces_the_set() {
     assert_eq!(both, expected);
 
     fx.store
-        .replace_for_doc(fx.workspace_id, a, &[c])
+        .replace_for_doc(fx.workspace_id, a, &[c], seq(0))
         .await
         .unwrap();
     assert_eq!(fx.links().await, vec![(a, c)]);
@@ -101,7 +118,12 @@ async fn replace_drops_self_unknown_and_other_workspace_targets() {
         .await
         .unwrap();
     fx.store
-        .replace_for_doc(fx.workspace_id, a, &[a, Uuid::new_v4(), foreign.id, b, b])
+        .replace_for_doc(
+            fx.workspace_id,
+            a,
+            &[a, Uuid::new_v4(), foreign.id, b, b],
+            seq(0),
+        )
         .await
         .unwrap();
     assert_eq!(fx.links().await, vec![(a, b)]);
@@ -117,7 +139,7 @@ async fn list_skips_archived_templates_and_hidden() {
         fx.page("D").await,
     );
     fx.store
-        .replace_for_doc(fx.workspace_id, a, &[b, c, d])
+        .replace_for_doc(fx.workspace_id, a, &[b, c, d], seq(0))
         .await
         .unwrap();
     fx.docs
@@ -161,7 +183,7 @@ async fn list_skips_archived_templates_and_hidden_sources() {
     );
     for source in [b, t, h] {
         fx.store
-            .replace_for_doc(fx.workspace_id, source, &[a])
+            .replace_for_doc(fx.workspace_id, source, &[a], seq(0))
             .await
             .unwrap();
     }
@@ -197,11 +219,11 @@ async fn purge_cascades_both_ends() {
     let mut fx = Fixture::new().await;
     let (a, b, c) = (fx.page("A").await, fx.page("B").await, fx.page("C").await);
     fx.store
-        .replace_for_doc(fx.workspace_id, a, &[b])
+        .replace_for_doc(fx.workspace_id, a, &[b], seq(0))
         .await
         .unwrap();
     fx.store
-        .replace_for_doc(fx.workspace_id, b, &[c])
+        .replace_for_doc(fx.workspace_id, b, &[c], seq(0))
         .await
         .unwrap();
     fx.docs
@@ -226,12 +248,196 @@ async fn concurrent_replace_does_not_conflict() {
     let (a, b) = (fx.page("A").await, fx.page("B").await);
     let targets = [b];
     let (first, second) = tokio::join!(
-        fx.store.replace_for_doc(fx.workspace_id, a, &targets),
-        fx.store.replace_for_doc(fx.workspace_id, a, &targets),
+        fx.store
+            .replace_for_doc(fx.workspace_id, a, &targets, seq(0)),
+        fx.store
+            .replace_for_doc(fx.workspace_id, a, &targets, seq(0)),
     );
     first.unwrap();
     second.unwrap();
     assert_eq!(fx.links().await, vec![(a, b)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_link_write_after_a_newer_one_is_skipped() {
+    let mut fx = Fixture::new().await;
+    let (a, b, c) = (fx.page("A").await, fx.page("B").await, fx.page("C").await);
+    let newer = fx
+        .store
+        .replace_for_doc(fx.workspace_id, a, &[b], seq(6))
+        .await
+        .unwrap();
+    assert_eq!(newer, IndexWrite::Written);
+    let older = fx
+        .store
+        .replace_for_doc(fx.workspace_id, a, &[c], seq(5))
+        .await
+        .unwrap();
+    assert_eq!(older, IndexWrite::Skipped);
+    assert_eq!(fx.links().await, vec![(a, b)]);
+    assert_eq!(fx.index_seq(a).await, Some(6));
+}
+
+/// A re-render at the same seq (a renderer upgrade) rewrites the links.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_equal_seq_link_write_applies() {
+    let mut fx = Fixture::new().await;
+    let (a, b, c) = (fx.page("A").await, fx.page("B").await, fx.page("C").await);
+    let first = fx
+        .store
+        .replace_for_doc(fx.workspace_id, a, &[b], seq(6))
+        .await
+        .unwrap();
+    assert_eq!(first, IndexWrite::Written);
+    let again = fx
+        .store
+        .replace_for_doc(fx.workspace_id, a, &[c], seq(6))
+        .await
+        .unwrap();
+    assert_eq!(again, IndexWrite::Written);
+    assert_eq!(fx.links().await, vec![(a, c)]);
+}
+
+/// Two writes of A that overlap run one after the other on A's guard row,
+/// so the table holds exactly the newer set, never the union of both.
+#[tokio::test(flavor = "multi_thread")]
+async fn overlapping_link_writes_leave_exactly_the_newer_set() {
+    let mut fx = Fixture::new().await;
+    let (a, b, c) = (fx.page("A").await, fx.page("B").await, fx.page("C").await);
+    fx.store
+        .replace_for_doc(fx.workspace_id, a, &[], seq(1))
+        .await
+        .unwrap();
+
+    let mut holder = fx.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM doc_index_seqs WHERE doc_id = $1 FOR UPDATE")
+        .bind(a)
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+
+    let newer_store = PgLinkStore::new(fx.pool.clone());
+    let workspace_id = fx.workspace_id;
+    let newer = tokio::spawn(async move {
+        newer_store
+            .replace_for_doc(workspace_id, a, &[c], seq(6))
+            .await
+    });
+    wait_for_lock_waits(&fx.pool, 1).await;
+    let older_store = PgLinkStore::new(fx.pool.clone());
+    let older = tokio::spawn(async move {
+        older_store
+            .replace_for_doc(workspace_id, a, &[b], seq(5))
+            .await
+    });
+    wait_for_lock_waits(&fx.pool, 2).await;
+    holder.rollback().await.unwrap();
+
+    let newer = tokio::time::timeout(Duration::from_secs(10), newer)
+        .await
+        .expect("the newer write hung")
+        .unwrap()
+        .unwrap();
+    let older = tokio::time::timeout(Duration::from_secs(10), older)
+        .await
+        .expect("the older write hung")
+        .unwrap()
+        .unwrap();
+    assert_eq!(newer, IndexWrite::Written);
+    // Which waiter gets the row first is up to Postgres: the older write is
+    // skipped when it comes second, and overwritten when it comes first.
+    assert!(
+        matches!(older, IndexWrite::Written | IndexWrite::Skipped),
+        "got {older:?}"
+    );
+    assert_eq!(fx.links().await, vec![(a, c)]);
+    assert_eq!(fx.index_seq(a).await, Some(6));
+}
+
+/// An index write takes A's page row before its guard row, as a purge
+/// takes the page row first too. So a purge of A that starts while the
+/// write waits on the guard row waits for the write, instead of the two
+/// deadlocking (40P01).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_purge_waits_for_an_index_write_instead_of_deadlocking() {
+    let mut fx = Fixture::new().await;
+    let (a, b) = (fx.page("A").await, fx.page("B").await);
+    fx.store
+        .replace_for_doc(fx.workspace_id, a, &[b], seq(1))
+        .await
+        .unwrap();
+
+    let mut holder = fx.pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM doc_index_seqs WHERE doc_id = $1 FOR UPDATE")
+        .bind(a)
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+
+    let writer_store = PgLinkStore::new(fx.pool.clone());
+    let workspace_id = fx.workspace_id;
+    let write = tokio::spawn(async move {
+        writer_store
+            .replace_for_doc(workspace_id, a, &[b], seq(2))
+            .await
+    });
+    // The write now holds A's page row and waits on the guard row.
+    wait_for_lock_waits(&fx.pool, 1).await;
+    // A raw delete, not `purge`: its `retry_on_deadlock` would hide a 40P01.
+    let purge_pool = fx.pool.clone();
+    let purge = tokio::spawn(async move {
+        sqlx::query("DELETE FROM documents WHERE id = $1")
+            .bind(a)
+            .execute(&purge_pool)
+            .await
+    });
+    wait_for_lock_waits(&fx.pool, 2).await;
+    holder.rollback().await.unwrap();
+
+    let written = tokio::time::timeout(Duration::from_secs(10), write)
+        .await
+        .expect("the index write hung")
+        .unwrap()
+        .expect("the index write failed");
+    tokio::time::timeout(Duration::from_secs(10), purge)
+        .await
+        .expect("the purge hung")
+        .unwrap()
+        .expect("the purge failed");
+    assert_eq!(written, IndexWrite::Written);
+    let links_left: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM doc_links WHERE source_doc_id = $1")
+            .bind(a)
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
+    assert_eq!(links_left, 0);
+    assert_eq!(fx.index_seq(a).await, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_index_write_for_a_deleted_page_reports_it_gone() {
+    let mut fx = Fixture::new().await;
+    let (a, b) = (fx.page("A").await, fx.page("B").await);
+    sqlx::query("DELETE FROM documents WHERE id = $1")
+        .bind(a)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+    let outcome = fx
+        .store
+        .replace_for_doc(fx.workspace_id, a, &[b], seq(1))
+        .await
+        .unwrap();
+    assert_eq!(outcome, IndexWrite::PageGone);
+    let links_left: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM doc_links WHERE source_doc_id = $1")
+            .bind(a)
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
+    assert_eq!(links_left, 0);
+    assert_eq!(fx.index_seq(a).await, None);
 }
 
 /// `replace_for_doc` runs inside the reindex worker, which can be dropped
