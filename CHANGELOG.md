@@ -13,6 +13,66 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
   to the login page although it had worked; signing in again got through.
   Signing out sometimes showed "Your session has ended" instead of the
   normal login page.
+### Upgrading
+- Upgrade from 0.14.0. One database migration runs on upgrade:
+  `20261220120000_doc_links` creates the empty `doc_links` table, the
+  index of links between pages that the graph reads. Its foreign keys
+  need a `SHARE ROW EXCLUSIVE` lock on `documents` and `workspaces`,
+  which it takes through `knot_lock_tables`, in attempts that each wait
+  at most 100 ms; once it has them it creates the table and commits at
+  once. Page writes and changes to workspaces pause for those moments;
+  page loads go on. It gives up after 45 s instead of queueing writes
+  behind a long transaction; if it gives up, re-run the upgrade once that
+  transaction has finished. Pass `helm upgrade --timeout` of at least
+  3 minutes plus your rollout time. 0.14.0 pods that restart after it
+  commits crash-loop until new pods replace them, since they don't start
+  on a database with a migration they don't know.
+- The graph fills in over the minutes after the upgrade, while existing
+  pages are re-indexed in the background: about 3 minutes per 1,000
+  pages. Until a page has been re-indexed, its links are missing from the
+  graph.
+- Links to knot pages pasted before the upgrade stay ordinary links and
+  don't count in the graph. Linking the page again with `[[`, or pasting
+  the link again, makes it a page link.
+- Rolling back to 0.14.0 needs no database restore. Run this, at a quiet
+  moment, then roll back:
+
+  ```sql
+  BEGIN;
+  SET LOCAL lock_timeout = '5s';
+  SELECT set_config('knot.renderer_version', '2', true);
+  UPDATE doc_markdown_cache SET renderer_version = 2 WHERE renderer_version > 2;
+  DROP TABLE doc_links;
+  DELETE FROM _sqlx_migrations WHERE version = 20261220120000;
+  COMMIT;
+  ```
+
+  The `set_config` and `UPDATE` lines mark the pages for indexing again.
+  Leave them out and a later upgrade starts with an empty link index and
+  never re-indexes the pages nobody edited in between, so their links stay
+  missing from the graph until each page is edited. The `UPDATE` rewrites
+  every page's cached Markdown (a few seconds per 1,000 pages) while page
+  loads and edits go on. The `DROP` comes last because it
+  locks `documents` and `workspaces` (`ACCESS EXCLUSIVE`, as dropping the
+  table's foreign keys needs) until the `COMMIT`: all page loads and page
+  writes pause while it waits for that lock and for the moment it holds
+  it. It waits at most 5 s; if it fails with `canceling statement due to
+  lock timeout`, nothing was changed: run it again once the long
+  transaction on `documents` (a `pg_dump`, a report query) has finished.
+
+### Added
+- The graph: a map of how pages link to each other. Open it with Graph in
+  the sidebar or "Go to Graph" in the command palette. Find a page by name
+  to see what it links to and what links to it; switch on the page tree,
+  or switch off Orphans to hide pages without links. Each page also has a
+  Graph button that shows the pages one or two links away, and you can
+  walk from page to page through it. Archived pages, templates and pages
+  you can't read are left out.
+- Pasting a link to a knot page, a short link from Copy link or a
+  `/doc/…` address, now inserts a page link, the same as `[[`, so it
+  counts in the graph. A link pasted on its own takes the page's title as
+  its text. Plain paste (Ctrl+Shift+V, Cmd+Shift+V on a Mac) and pasting
+  into code keep it an ordinary link.
 
 ## [0.14.0] - 2026-12-20
 

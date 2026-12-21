@@ -75,6 +75,7 @@ async fn migrations_apply_cleanly() {
         "doc_history_entries",
         "doc_history_heads",
         "doc_history_state",
+        "doc_links",
         "doc_markdown_cache",
         "doc_markdown_sweep_attempts",
         "doc_short_links",
@@ -4683,6 +4684,31 @@ fn user_sidebar_layout_migration_takes_its_lock_through_the_helper() {
     let helper_at = sql.find(helper).expect("no helper call on users");
     let alter_at = sql.find("ALTER TABLE users").expect("no ALTER TABLE users");
     assert!(helper_at < alter_at, "the lock is taken after the ALTER");
+    assert!(
+        !sql.lines().any(|l| l.trim() == "-- no-transaction"),
+        "SET LOCAL does nothing outside sqlx's migration transaction"
+    );
+}
+
+/// The `doc_links` migration takes its locks on `documents` and `workspaces`
+/// through `knot_lock_tables`, before the CREATE TABLE and inside sqlx's
+/// transaction. The two FKs would otherwise wait on those tables without a
+/// limit, with every page write queued behind them.
+#[test]
+fn doc_links_migration_takes_its_lock_through_the_helper() {
+    let sql = include_str!("../../../migrations/20261220120000_doc_links.sql");
+    assert!(
+        sql.contains("SET LOCAL lock_timeout = '5s';"),
+        "lock_timeout went missing"
+    );
+    let helper = "SELECT knot_lock_tables('doc_links',\n                        \
+                  ARRAY['documents', 'workspaces']::regclass[],\n                        \
+                  'SHARE ROW EXCLUSIVE');";
+    let helper_at = sql
+        .find(helper)
+        .expect("no helper call on documents, workspaces");
+    let create_at = sql.find("CREATE TABLE doc_links").expect("no CREATE TABLE");
+    assert!(helper_at < create_at, "the lock is taken after the CREATE");
     assert!(
         !sql.lines().any(|l| l.trim() == "-- no-transaction"),
         "SET LOCAL does nothing outside sqlx's migration transaction"

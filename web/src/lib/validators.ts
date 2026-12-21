@@ -66,6 +66,10 @@ const docSchema = v.object({
 export type Doc = v.InferOutput<typeof docSchema>;
 export const Doc = docSchema;
 
+/** `GET /api/graph`: [source_id, target_id] pairs, both ends readable. */
+export const GraphLinks = v.object({ links: v.array(v.tuple([v.string(), v.string()])) });
+export type GraphLinks = v.InferOutput<typeof GraphLinks>;
+
 const personRefSchema = v.object({ id: v.string(), display_name: v.string() });
 
 const docWithRoleSchema = v.object({

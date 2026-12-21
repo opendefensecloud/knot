@@ -39,6 +39,13 @@ describe("pageLinkCandidates", () => {
     expect(pageLinkCandidates(many, "doc", null)).toHaveLength(PAGE_LINK_LIMIT);
   });
 
+  it("offers only the pages `offered` accepts, with paths through the others", () => {
+    const offered = pageLinkCandidates(pages, "planung", null, PAGE_LINK_LIMIT, (page) => page.id !== "u");
+    expect(offered.map((c) => c.id)).not.toContain("u");
+    expect(offered[0]?.path).toEqual(["Team", "Urlaub"]);
+    expect(pageLinkCandidates(pages, "urlaub", null, PAGE_LINK_LIMIT, (page) => page.id !== "u").map((c) => c.id)).not.toContain("u");
+  });
+
   it("survives a parent cycle", () => {
     expect(pageLinkCandidates([P("a", "A", "b"), P("b", "B", "a")], "a", null)[0]?.path).toEqual(["B"]);
   });

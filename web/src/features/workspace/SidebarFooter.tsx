@@ -1,4 +1,4 @@
-import { Archive, LayoutTemplate, Settings, Users } from "lucide-react";
+import { Archive, LayoutTemplate, Settings, Users, Waypoints } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
@@ -18,7 +18,7 @@ function IconLink({ to, label, testId, children }: { to: string; label: string; 
 
 /**
  * The sidebar's foot: who you are, the running version (links to About),
- * and the pages people open rarely: Templates, Archive (owners and editors;
+ * and the pages people open rarely: Templates, Graph, Archive (owners and editors;
  * viewers never see archived pages), Members, Settings. Sticky, so a tree
  * taller than the window doesn't carry it off the bottom.
  */
@@ -31,30 +31,37 @@ export function SidebarFooter() {
   const initial = (user?.display_name ?? "?").slice(0, 1).toUpperCase();
 
   return (
-    <div className="sticky bottom-0 mt-auto bg-bg border-t border-border px-3 py-2 flex items-center gap-2">
-      <div
-        aria-hidden
-        className="h-7 w-7 rounded-full bg-accent text-accent-fg flex items-center justify-center text-[12px] font-semibold shrink-0"
-      >
-        {initial}
-      </div>
-      <div className="min-w-0 flex-1 leading-tight">
-        <div className="text-[13px] font-semibold text-fg truncate" title={user?.email ?? undefined}>
-          {user?.display_name ?? ""}
+    <div className="sticky bottom-0 mt-auto bg-bg border-t border-border px-2 py-2 flex flex-wrap items-center gap-x-1.5 gap-y-1">
+      <div className="flex min-w-0 flex-1 basis-24 items-center gap-1.5">
+        <div
+          aria-hidden
+          className="h-7 w-7 rounded-full bg-accent text-accent-fg flex items-center justify-center text-[12px] font-semibold shrink-0"
+        >
+          {initial}
         </div>
-        {version !== null && (
-          <Link
-            to="/about"
-            data-testid="sidebar-version"
-            className="text-[11px] text-fg-muted hover:text-fg hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded"
-          >
-            knot {version}
-          </Link>
-        )}
+        <div className="min-w-0 flex-1 leading-tight">
+          <div className="text-[13px] font-semibold text-fg truncate" title={user?.email ?? undefined}>
+            {user?.display_name ?? ""}
+          </div>
+          {version !== null && (
+            <Link
+              to="/about"
+              data-testid="sidebar-version"
+              className="text-[11px] text-fg-muted hover:text-fg hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent rounded"
+            >
+              knot {version}
+            </Link>
+          )}
+        </div>
       </div>
-      <nav aria-label="Workspace" className="flex items-center gap-0.5 shrink-0">
+      {/* Five 28px targets are 140px: more than the 200px sidebar minimum
+          leaves beside the name, so there the nav drops to its own row. */}
+      <nav aria-label="Workspace" className="ml-auto flex shrink-0 items-center">
         <IconLink to="/templates" label="Templates" testId="sidebar-templates">
           <LayoutTemplate size={15} aria-hidden />
+        </IconLink>
+        <IconLink to="/graph" label="Graph" testId="sidebar-graph">
+          <Waypoints size={15} aria-hidden />
         </IconLink>
         {canSeeArchive && (
           <IconLink to="/archive" label="Archive" testId="sidebar-archive">

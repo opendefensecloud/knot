@@ -87,6 +87,10 @@ const REGISTERED_EXTENSIONS = [
   "knotOrderedListMarkerGutter",
   // Suggestion-only: `[[` inserts the ordinary link mark; no document change.
   "knotPageLink",
+  // appendTransaction on local pastes only (never y-sync changes): a pasted
+  // link to a page of this knot gets the ordinary link mark with a
+  // `knot://doc/<id>` href. No new node, mark or attribute.
+  "knotPastedPageLinks",
   "knotTaskList",
   // Keymap-only: End/Home move the DOM selection on a Mac; no document change.
   "lineBoundaryKeys",
@@ -380,6 +384,7 @@ const CREATE_EXTENSIONS_ORDER = [
   "table_header",
   "commentsHighlight",
   "suggestionsHighlight",
+  "knotPastedPageLinks",
 ];
 
 function liveExtensions() {

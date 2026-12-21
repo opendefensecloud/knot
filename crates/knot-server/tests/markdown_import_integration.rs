@@ -18,7 +18,10 @@ use knot_auth::{Hasher, Throttle};
 use knot_crdt::{DocHandle, Engine, Rooms, SnapshotPolicy, YrsEngine};
 use knot_markdown::legacy::compat;
 use knot_server::{AppState, router_with_state};
-use knot_storage::{PgSnapshotStore, PgUpdatesStore, SnapshotStore, UpdatesStore, WorkspaceRole};
+use knot_storage::{
+    LinkStore, PgLinkStore, PgSnapshotStore, PgUpdatesStore, SnapshotStore, UpdatesStore,
+    WorkspaceRole,
+};
 use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -972,4 +975,43 @@ async fn history_restore_of_a_deeply_nested_version_keeps_the_server_serving() {
         StatusCode::NO_CONTENT
     );
     assert_eq!(export(&f.app, &sid, &csrf, f.doc_id).await, "# After\n");
+}
+
+/// An import refreshes the page before it answers, so its links are written
+/// by the time the POST returns, and a later import replaces them.
+#[tokio::test(flavor = "multi_thread")]
+async fn import_indexes_page_links() {
+    let f = fixture().await;
+    let (sid, csrf) = login(&f.app, "alice@example.com").await;
+    let (ws,): (Uuid,) = sqlx::query_as("SELECT workspace_id FROM documents WHERE id = $1")
+        .bind(f.doc_id)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    let (other,): (Uuid,) = sqlx::query_as(
+        "INSERT INTO documents (workspace_id, title, sort_key, created_by) \
+         VALUES ($1, 'B', 'n', $2) RETURNING id",
+    )
+    .bind(ws)
+    .bind(f.owner_id)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    let links = PgLinkStore::new(f.pool.clone());
+
+    let body = format!("[b](knot://doc/{other})\n");
+    assert_eq!(
+        import(&f.app, &sid, &csrf, f.doc_id, Some("replace"), body).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        links.list_for_workspace(ws, &[]).await.unwrap(),
+        [(f.doc_id, other)]
+    );
+
+    assert_eq!(
+        import(&f.app, &sid, &csrf, f.doc_id, Some("replace"), "plain\n").await,
+        StatusCode::NO_CONTENT
+    );
+    assert!(links.list_for_workspace(ws, &[]).await.unwrap().is_empty());
 }

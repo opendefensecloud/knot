@@ -33,6 +33,14 @@
   --color-accent-fg: #FFFFFF;
   --color-destructive: #DC2626;
   --color-history-added: #15803D;
+  --color-graph-1: #2256A0;
+  --color-graph-2: #A05D22;
+  --color-graph-3: #209752;
+  --color-graph-4: #A0227A;
+  --color-graph-5: #5022A0;
+  --color-graph-6: #9C8721;
+  --color-graph-7: #209397;
+  --color-graph-8: #A02222;
 }
 
 /* Warm cream and ink, with a serif for the document body. */
@@ -48,6 +56,14 @@
   --color-destructive: #B42318;
   --color-history-added: #157A3A;
   --font-body: 'Source Serif 4 Variable', 'Source Serif 4', Georgia, 'Times New Roman', serif;
+  --color-graph-1: #305991;
+  --color-graph-2: #915E30;
+  --color-graph-3: #309159;
+  --color-graph-4: #913074;
+  --color-graph-5: #543091;
+  --color-graph-6: #8E7E2F;
+  --color-graph-7: #2F8A8E;
+  --color-graph-8: #913030;
 }
 
 /* Ethan Schoonover's palette. Body text is base02 rather than base01 —
@@ -63,6 +79,14 @@
   --color-accent-fg: #FFFFFF;
   --color-destructive: #BC2D1B;
   --color-history-added: #15763A;
+  --color-graph-1: #27579B;
+  --color-graph-2: #9B5D27;
+  --color-graph-3: #238B4E;
+  --color-graph-4: #9B2778;
+  --color-graph-5: #51279B;
+  --color-graph-6: #8B7923;
+  --color-graph-7: #23878B;
+  --color-graph-8: #9B2727;
 }
 
 [data-skin="rose-pine-dawn"] {
@@ -76,6 +100,14 @@
   --color-accent-fg: #FFFFFF;
   --color-destructive: #A04A62;
   --color-history-added: #15803D;
+  --color-graph-1: #355A8D;
+  --color-graph-2: #8D5E35;
+  --color-graph-3: #358D5A;
+  --color-graph-4: #8D3572;
+  --color-graph-5: #55358D;
+  --color-graph-6: #8D7E35;
+  --color-graph-7: #358A8D;
+  --color-graph-8: #8D3535;
 }
 
 [data-skin="sage"] {
@@ -90,6 +122,14 @@
   --color-destructive: #C0392B;
   --color-history-added: #15803D;
   --radius-unit: 3px;
+  --color-graph-1: #305991;
+  --color-graph-2: #915E30;
+  --color-graph-3: #309159;
+  --color-graph-4: #913074;
+  --color-graph-5: #543091;
+  --color-graph-6: #918130;
+  --color-graph-7: #308E91;
+  --color-graph-8: #913030;
 }
 
 [data-skin="high-contrast"] {
@@ -104,6 +144,14 @@
   --color-destructive: #B00020;
   --color-history-added: #166534;
   --radius-unit: 0px;
+  --color-graph-1: #0552BD;
+  --color-graph-2: #BD5B05;
+  --color-graph-3: #049F45;
+  --color-graph-4: #BD0586;
+  --color-graph-5: #4805BD;
+  --color-graph-6: #A48904;
+  --color-graph-7: #049A9F;
+  --color-graph-8: #BD0505;
 }
 
 /* ── Dark ──────────────────────────────────────────────────────────── */
@@ -119,6 +167,14 @@
   --color-accent-fg: #FFFFFF;
   --color-destructive: #F87171;
   --color-history-added: #4ADE80;
+  --color-graph-1: #5F94DD;
+  --color-graph-2: #DD9A5F;
+  --color-graph-3: #5FDD94;
+  --color-graph-4: #DD5FB7;
+  --color-graph-5: #8D5FDD;
+  --color-graph-6: #DDC85F;
+  --color-graph-7: #5FD9DD;
+  --color-graph-8: #DD5F5F;
 }
 
 [data-skin="nord"] {
@@ -132,6 +188,14 @@
   --color-accent-fg: #2E3440;
   --color-destructive: #EC9AA1;
   --color-history-added: #4ADE80;
+  --color-graph-1: #7297CA;
+  --color-graph-2: #CA9B72;
+  --color-graph-3: #72CA97;
+  --color-graph-4: #CA72B0;
+  --color-graph-5: #9576CB;
+  --color-graph-6: #CABB72;
+  --color-graph-7: #72C7CA;
+  --color-graph-8: #CA7272;
 }
 
 [data-skin="gruvbox"] {
@@ -145,6 +209,14 @@
   --color-accent-fg: #1D2021;
   --color-destructive: #FF6B52;
   --color-history-added: #4ADE80;
+  --color-graph-1: #6995D3;
+  --color-graph-2: #D39B69;
+  --color-graph-3: #69D395;
+  --color-graph-4: #D369B3;
+  --color-graph-5: #9069D3;
+  --color-graph-6: #D3C269;
+  --color-graph-7: #69D0D3;
+  --color-graph-8: #D36969;
 }
 
 [data-skin="catppuccin-mocha"] {
@@ -158,6 +230,14 @@
   --color-accent-fg: #1E1E2E;
   --color-destructive: #F38BA8;
   --color-history-added: #4ADE80;
+  --color-graph-1: #5A93E2;
+  --color-graph-2: #E29A5A;
+  --color-graph-3: #5AE293;
+  --color-graph-4: #E25AB9;
+  --color-graph-5: #8C5AE2;
+  --color-graph-6: #E2CB5A;
+  --color-graph-7: #5ADDE2;
+  --color-graph-8: #E25A5A;
 }
 
 [data-skin="everforest"] {
@@ -171,6 +251,14 @@
   --color-accent-fg: #232A2E;
   --color-destructive: #EC8B8D;
   --color-history-added: #4ADE80;
+  --color-graph-1: #7798C5;
+  --color-graph-2: #C59C77;
+  --color-graph-3: #77C598;
+  --color-graph-4: #C577AE;
+  --color-graph-5: #9477C5;
+  --color-graph-6: #C5B877;
+  --color-graph-7: #77C2C5;
+  --color-graph-8: #C57777;
 }
 
 [data-skin="dracula"] {
@@ -184,6 +272,14 @@
   --color-accent-fg: #21222C;
   --color-destructive: #FF6E6E;
   --color-history-added: #4ADE80;
+  --color-graph-1: #5191EC;
+  --color-graph-2: #EC9951;
+  --color-graph-3: #51EC91;
+  --color-graph-4: #EC51BD;
+  --color-graph-5: #8D55EC;
+  --color-graph-6: #ECD251;
+  --color-graph-7: #51E6EC;
+  --color-graph-8: #EC5151;
 }
 
 /* True black, phosphor green, monospace for everything. */
@@ -206,4 +302,12 @@
      proportional body font doesn't set this. */
   --knot-ol-gutter: calc(3ch + 0.25em);
   --radius-unit: 0px;
+  --color-graph-1: #4C90F0;
+  --color-graph-2: #F0994C;
+  --color-graph-3: #4CF090;
+  --color-graph-4: #F04CBF;
+  --color-graph-5: #884CF0;
+  --color-graph-6: #F0D54C;
+  --color-graph-7: #4CEBF0;
+  --color-graph-8: #F04C4C;
 }

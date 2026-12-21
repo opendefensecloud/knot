@@ -67,6 +67,7 @@ describe("DocTree layout", () => {
     renderTree("classic");
     await screen.findByText("a@x.test");
     expect(screen.queryByRole("tablist")).toBeNull();
+    expect(screen.getByTestId("sidebar-graph")).toHaveAttribute("href", "/graph");
   });
 
   it("shows the tabs to someone who chose them", async () => {
@@ -75,6 +76,7 @@ describe("DocTree layout", () => {
     expect(screen.getByRole("tab", { name: "Pages" })).toBeTruthy();
     // Exactly one New page button, in the header.
     expect(await screen.findAllByTestId("new-doc")).toHaveLength(1);
+    expect(await screen.findByTestId("sidebar-graph")).toHaveAttribute("href", "/graph");
     expect(screen.queryByText("a@x.test", { selector: ".text-\\[11px\\]" })).toBeNull();
   });
 });

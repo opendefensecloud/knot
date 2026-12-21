@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Eye, FileCode, History, LayoutTemplate, Lock, MessageSquare, Pencil, ScrollText, Share2 } from "lucide-react";
+import { Eye, FileCode, History, LayoutTemplate, Lock, MessageSquare, Pencil, ScrollText, Share2, Waypoints } from "lucide-react";
 import {
   lazy,
   Suspense,
@@ -13,6 +13,7 @@ import {
 import { Link, Outlet, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { useEffectiveRole } from "../../auth/useEffectiveRole";
+import { ErrorBoundary } from "../../components/ErrorBoundary";
 import { StatusDot, SyncStatus, type ConnStatus } from "../../components/StatusDot";
 import { IconButton } from "../../components/ui/IconButton";
 import { useViewport } from "../../hooks/useViewport";
@@ -26,6 +27,7 @@ import { MarkdownView } from "../editor/MarkdownView";
 import type { KnotEditorHandle } from "../editor/readingCaret";
 import { ExportMenu } from "../export/ExportMenu";
 import { FAVORITES_KEY } from "../favorites/useFavorites";
+import { copy as graphCopy } from "../graph/copy";
 import { CopyLinkButton } from "./CopyLinkButton";
 import { archiveErrorText, purgeConfirmText, purgeErrorText } from "./archive";
 import { ArchivedBanner } from "./ArchivedBanner";
@@ -53,6 +55,12 @@ const loadKnotEditor = () => import("../editor/KnotEditor");
 const KnotEditor = lazy(() =>
   loadKnotEditor().then((m) => ({ default: m.KnotEditor })),
 );
+
+// Lazy, with its route's d3: the doc page's main chunk stays free of it.
+// `lazy` keeps a failed import for good, so after a failure DocPage makes a
+// fresh one and the next click on Graph tries the download again.
+const lazyGraphDrawer = () =>
+  lazy(() => import("../graph/GraphDrawer").then((m) => ({ default: m.GraphDrawer })));
 
 export function DocTitle({
   id,
@@ -108,6 +116,8 @@ export default function DocPage() {
     loadKnotEditor().catch(() => {});
   }, []);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [graphOpen, setGraphOpen] = useState(false);
+  const [GraphDrawer, setGraphDrawer] = useState(lazyGraphDrawer);
   const [mdView, setMdView] = useState(false);
   // View mode by default — viewers are always read-only anyway; editors and
   // owners get a per-tab toggle (persisted in window.sessionStorage by doc id) so a
@@ -426,6 +436,13 @@ export default function DocPage() {
     };
   }, [status, notify, nav, refetchDoc, qc, id]);
 
+  // The drawer is only rendered for a normal, readable page. Whenever it is
+  // not (loading, no access, archived, a template), forget that it was open,
+  // or it would pop up again on a later page, and focus could not return to
+  // the Graph button.
+  const drawerAvailable = Boolean(docMeta) && !archived && !docMeta?.is_template;
+  if (!drawerAvailable && graphOpen) setGraphOpen(false);
+
   if (!id) return null;
   if (doc.isLoading) {
     return <div className="doc-shell text-fg-muted">Loading…</div>;
@@ -590,6 +607,11 @@ export default function DocPage() {
               <History size={16} aria-hidden />
             </IconButton>
           )}
+          {!archived && !meta.is_template && (
+            <IconButton data-testid="open-graph" label="Graph" onClick={() => setGraphOpen(true)}>
+              <Waypoints size={16} aria-hidden />
+            </IconButton>
+          )}
           {/* Editors and owners of this page, also while it is archived. A
               link, since it navigates; classes as IconButton md. */}
           {claimsEditShortcut && (
@@ -683,6 +705,22 @@ export default function DocPage() {
       <Outlet />
       {historyOpen && id && !archived && (
         <HistoryDrawer docId={id} canRestore={canEditDoc} onClose={() => setHistoryOpen(false)} />
+      )}
+      {graphOpen && id && !archived && !meta.is_template && (
+        // A failed chunk load (or a crash inside) drops the drawer, never
+        // the page, says so, and lets the next click load it afresh.
+        <ErrorBoundary
+          fallback={null}
+          onError={() => {
+            setGraphOpen(false);
+            setGraphDrawer(lazyGraphDrawer);
+            notify("error", graphCopy.drawerLoadError);
+          }}
+        >
+          <Suspense fallback={null}>
+            <GraphDrawer docId={id} onClose={() => setGraphOpen(false)} />
+          </Suspense>
+        </ErrorBoundary>
       )}
       {commentSidebarOpen && id && !archived && <CommentSidebar docId={id} />}
       <span role="status" aria-live="polite" className="sr-only" data-testid="edit-mode-announcer">

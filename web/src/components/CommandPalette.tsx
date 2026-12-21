@@ -142,6 +142,12 @@ export function CommandPalette() {
         run: () => { close(); void nav("/members"); },
       },
       {
+        id: "nav:graph",
+        label: "Go to Graph",
+        kind: "nav",
+        run: () => { close(); void nav("/graph"); },
+      },
+      {
         id: "nav:settings",
         label: "Go to Settings",
         kind: "nav",

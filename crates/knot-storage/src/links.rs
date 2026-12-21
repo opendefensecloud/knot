@@ -1,0 +1,97 @@
+//! Page-link index for the page graph. Links are derived from each page's
+//! Markdown: every time the reindex worker refreshes a page it calls
+//! `replace_for_doc` with the pages the text links to.
+
+use async_trait::async_trait;
+use sqlx::PgPool;
+use thiserror::Error;
+use uuid::Uuid;
+
+#[derive(Debug, Error)]
+pub enum LinkStoreError {
+    #[error("sqlx: {0}")]
+    Sqlx(#[from] sqlx::Error),
+}
+
+#[async_trait]
+pub trait LinkStore: Send + Sync + 'static {
+    /// Replace the page's outgoing links. Keeps only targets that are pages
+    /// of `workspace_id` other than the source; duplicates collapse.
+    async fn replace_for_doc(
+        &self,
+        workspace_id: Uuid,
+        source_doc_id: Uuid,
+        targets: &[Uuid],
+    ) -> Result<(), LinkStoreError>;
+
+    /// Every (source, target) pair whose two pages are alive, not templates
+    /// and not in `hidden`.
+    async fn list_for_workspace(
+        &self,
+        workspace_id: Uuid,
+        hidden: &[Uuid],
+    ) -> Result<Vec<(Uuid, Uuid)>, LinkStoreError>;
+}
+
+pub struct PgLinkStore {
+    pool: PgPool,
+}
+
+impl PgLinkStore {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl LinkStore for PgLinkStore {
+    async fn replace_for_doc(
+        &self,
+        workspace_id: Uuid,
+        source_doc_id: Uuid,
+        targets: &[Uuid],
+    ) -> Result<(), LinkStoreError> {
+        let mut tx = crate::begin(&self.pool).await?;
+        sqlx::query("DELETE FROM doc_links WHERE source_doc_id = $1")
+            .bind(source_doc_id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "INSERT INTO doc_links (workspace_id, source_doc_id, target_doc_id) \
+             SELECT $1, $2, d.id FROM documents d \
+             WHERE d.id = ANY($3) AND d.workspace_id = $1 AND d.id <> $2 \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(workspace_id)
+        .bind(source_doc_id)
+        .bind(targets)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn list_for_workspace(
+        &self,
+        workspace_id: Uuid,
+        hidden: &[Uuid],
+    ) -> Result<Vec<(Uuid, Uuid)>, LinkStoreError> {
+        let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
+            "SELECT l.source_doc_id, l.target_doc_id \
+             FROM doc_links l \
+             JOIN documents s ON s.id = l.source_doc_id \
+             JOIN documents t ON t.id = l.target_doc_id \
+             WHERE l.workspace_id = $1 \
+               AND s.archived_at IS NULL AND NOT s.is_template \
+               AND t.archived_at IS NULL AND NOT t.is_template \
+               AND NOT (l.source_doc_id = ANY($2)) \
+               AND NOT (l.target_doc_id = ANY($2)) \
+             ORDER BY l.source_doc_id, l.target_doc_id",
+        )
+        .bind(workspace_id)
+        .bind(hidden)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
+    }
+}
