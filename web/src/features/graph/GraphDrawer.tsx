@@ -15,7 +15,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { IconButton } from "../../components/ui/IconButton";
 import { docsApi } from "../docs/docs.api";
 import { neighbourhood } from "./buildGraph";
-import { copy } from "./copy";
+import { copy, graphSummary } from "./copy";
 import { GraphCanvas } from "./GraphCanvas";
 import { sectionColours } from "./graphDraw";
 import { LinkLists } from "./LinkLists";
@@ -124,6 +124,14 @@ export function GraphDrawer({
     [graph, docId, depth],
   );
 
+  // The selection never outlives its page being on the canvas (depth change,
+  // refetch).
+  const shownSelectedId =
+    selectedId !== null && local?.byId.has(selectedId) ? selectedId : null;
+  if (selectedId !== null && local && shownSelectedId === null) {
+    setSelectedId(null);
+  }
+
   // Fetch the page before navigating: without it `DocPage` shows its loading
   // state, which unmounts this drawer. The prefetch settles either way, so a
   // failure still navigates (DocPage shows its own error), unless the drawer
@@ -134,7 +142,11 @@ export function GraphDrawer({
         window.open(`/doc/${id}`, "_blank", "noopener");
         return;
       }
-      if (id === docId) return;
+      if (id === docId) {
+        // A later click on this page supersedes a still-pending earlier one.
+        pendingPageRef.current = null;
+        return;
+      }
       pendingPageRef.current = id;
       // The prefetch never rejects; `retry: false` keeps a network failure
       // from holding the click for the app's retry back-off.
@@ -203,10 +215,10 @@ export function GraphDrawer({
               graph={local}
               centreId={docId}
               colours={colours}
-              selectedId={selectedId}
+              selectedId={shownSelectedId}
               onSelect={setSelectedId}
               onOpen={(id, newTab) => void openPage(id, newTab)}
-              ariaLabel={`${local.nodes.length} pages, ${local.edges.length} links`}
+              ariaLabel={graphSummary(local.nodes.length, local.edges.length)}
             />
           ) : (
             <Message>
@@ -276,7 +288,7 @@ export function GraphDrawer({
           <IconButton
             ref={closeRef}
             data-testid="graph-close"
-            label="Close"
+            label={copy.close}
             size="sm"
             onClick={close}
           >

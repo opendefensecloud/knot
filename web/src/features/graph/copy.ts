@@ -27,4 +27,12 @@ export const copy = {
   depth2: "2 steps",
   pageNoLinks: "This page has no links yet.",
   untitled: "Untitled",
+  close: "Close",
 } as const;
+
+/** The canvas's accessible name: "1 page, 1 link", "2 pages, 3 links". */
+export function graphSummary(pageCount: number, linkCount: number): string {
+  const pages = `${pageCount} ${pageCount === 1 ? "page" : "pages"}`;
+  const links = `${linkCount} ${linkCount === 1 ? "link" : "links"}`;
+  return `${pages}, ${links}`;
+}

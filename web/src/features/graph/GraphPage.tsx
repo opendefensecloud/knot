@@ -4,7 +4,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 
 import { useViewport } from "../../hooks/useViewport";
 import { treeEdges, type Graph, type GraphEdge } from "./buildGraph";
-import { copy } from "./copy";
+import { copy, graphSummary } from "./copy";
 import { GraphCanvas, type GraphCanvasHandle } from "./GraphCanvas";
 import { sectionColours } from "./graphDraw";
 import { LinkLists, PageAnchor } from "./LinkLists";
@@ -166,7 +166,7 @@ function GraphMap({ graph }: { graph: Graph }) {
               selectedId={shownSelectedId}
               onSelect={setSelectedId}
               onOpen={openPage}
-              ariaLabel={`${visible.nodes.length} pages, ${visible.edges.length} links`}
+              ariaLabel={graphSummary(visible.nodes.length, visible.edges.length)}
             />
           )}
           {hiddenOnlyOrphans && (

@@ -12,8 +12,36 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Doc } from "../../lib/validators";
-import { copy } from "./copy";
+import { copy, graphSummary } from "./copy";
 import { GraphDrawer } from "./GraphDrawer";
+
+// A stand-in canvas: shows what it was given and can select a page.
+vi.mock("./GraphCanvas", () => ({
+  GraphCanvas: (props: {
+    graph: { nodes: { id: string }[] };
+    selectedId: string | null;
+    onSelect: (id: string | null) => void;
+    onOpen: (id: string, newTab: boolean) => void;
+    ariaLabel: string;
+  }) => (
+    <div
+      role="img"
+      aria-label={props.ariaLabel}
+      data-testid="canvas"
+      data-selected={props.selectedId ?? ""}
+    >
+      {props.graph.nodes.map((node) => (
+        <button
+          key={node.id}
+          type="button"
+          data-testid={`pick-${node.id}`}
+          onClick={() => props.onSelect(node.id)}
+          onDoubleClick={() => props.onOpen(node.id, false)}
+        />
+      ))}
+    </div>
+  ),
+}));
 
 function doc(id: string, title: string): Doc {
   return {
@@ -413,5 +441,49 @@ describe("GraphDrawer", () => {
     fireEvent.click(screen.getByRole("button", { name: copy.retry }));
     expect(await screen.findByRole("img")).toBeInTheDocument();
     expect(screen.queryByTestId("graph-error")).toBeNull();
+  });
+
+  it("drops the selection when a depth change removes the selected page", async () => {
+    stubFetch();
+    renderDrawer("a");
+    fireEvent.click(await screen.findByTestId("graph-depth-2"));
+    fireEvent.click(screen.getByTestId("pick-e"));
+    expect(screen.getByTestId("canvas")).toHaveAttribute("data-selected", "e");
+    fireEvent.click(screen.getByTestId("graph-depth-1"));
+    expect(screen.getByTestId("canvas")).toHaveAttribute("data-selected", "");
+    // It does not come back with the page.
+    fireEvent.click(screen.getByTestId("graph-depth-2"));
+    expect(screen.getByTestId("canvas")).toHaveAttribute("data-selected", "");
+  });
+
+  it("a click on the current page cancels a still-pending navigation", async () => {
+    const stub = stubFetch();
+    renderDrawer("a");
+    const list = await screen.findByTestId("graph-links-to");
+    let release: () => void = () => {};
+    stub.mockImplementation((url: string) => {
+      if (String(url).endsWith("/api/docs/b")) {
+        return new Promise<Response>((resolve) => {
+          release = () =>
+            resolve(new Response(JSON.stringify(DOCS[1]), { status: 200 }));
+        });
+      }
+      return json({}, 404);
+    });
+    fireEvent.click(within(list).getByRole("link", { name: "Beta" }));
+    // Opening the page already shown (the canvas's open) supersedes it.
+    fireEvent.doubleClick(screen.getByTestId("pick-a"));
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByTestId("location").textContent).toBe("/");
+  });
+});
+
+describe("graphSummary", () => {
+  it("pluralises pages and links on their own counts", () => {
+    expect(graphSummary(1, 1)).toBe("1 page, 1 link");
+    expect(graphSummary(2, 3)).toBe("2 pages, 3 links");
+    expect(graphSummary(2, 1)).toBe("2 pages, 1 link");
+    expect(graphSummary(1, 0)).toBe("1 page, 0 links");
   });
 });

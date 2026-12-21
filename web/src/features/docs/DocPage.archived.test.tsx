@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useEffect } from "react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { SessionProvider } from "../../auth/SessionContext";
@@ -435,5 +435,42 @@ describe("DocPage — restricted", () => {
 
     expect(await screen.findByText("home")).toBeInTheDocument();
     expect(listedWhenHome).toEqual(["d2"]);
+  });
+
+  it.each([
+    ["archived", docBody("d2", "Old", "editor", archivedRoot)],
+    ["template", docBody("d2", "Tpl", "editor", { is_template: true, archived: false })],
+    ["missing", null],
+  ])("does not reopen the graph drawer on a later page after an %s page", async (_name, target) => {
+    const docs: Record<string, unknown[]> = {
+      d1: [docBody("d1", "One", "editor", null)],
+      d3: [docBody("d3", "Three", "editor", null)],
+    };
+    if (target) docs.d2 = [target];
+    vi.stubGlobal("fetch", server("editor", docs));
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <SessionProvider>
+          <MemoryRouter initialEntries={["/doc/d1"]}>
+            <Link to="/doc/d2">to-d2</Link>
+            <Link to="/doc/d3">to-d3</Link>
+            <Routes>
+              <Route path="/doc/:id" element={<DocPage />} />
+            </Routes>
+          </MemoryRouter>
+        </SessionProvider>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId("open-graph"));
+    expect(await screen.findByTestId("graph-drawer")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("to-d2"));
+    await waitFor(() => expect(screen.queryByTestId("graph-drawer")).toBeNull());
+
+    fireEvent.click(screen.getByText("to-d3"));
+    await screen.findByTestId("open-graph");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByTestId("graph-drawer")).toBeNull();
   });
 });

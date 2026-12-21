@@ -13,6 +13,7 @@ import {
 import { Link, Outlet, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { useEffectiveRole } from "../../auth/useEffectiveRole";
+import { ErrorBoundary } from "../../components/ErrorBoundary";
 import { StatusDot, SyncStatus, type ConnStatus } from "../../components/StatusDot";
 import { IconButton } from "../../components/ui/IconButton";
 import { useViewport } from "../../hooks/useViewport";
@@ -430,6 +431,13 @@ export default function DocPage() {
     };
   }, [status, notify, nav, refetchDoc, qc, id]);
 
+  // The drawer is only rendered for a normal, readable page. Whenever it is
+  // not (loading, no access, archived, a template), forget that it was open,
+  // or it would pop up again on a later page, and focus could not return to
+  // the Graph button.
+  const drawerAvailable = Boolean(docMeta) && !archived && !docMeta?.is_template;
+  if (!drawerAvailable && graphOpen) setGraphOpen(false);
+
   if (!id) return null;
   if (doc.isLoading) {
     return <div className="doc-shell text-fg-muted">Loading…</div>;
@@ -694,9 +702,12 @@ export default function DocPage() {
         <HistoryDrawer docId={id} canRestore={canEditDoc} onClose={() => setHistoryOpen(false)} />
       )}
       {graphOpen && id && !archived && !meta.is_template && (
-        <Suspense fallback={null}>
-          <GraphDrawer docId={id} onClose={() => setGraphOpen(false)} />
-        </Suspense>
+        // A failed chunk load drops the drawer, never the page.
+        <ErrorBoundary fallback={null} onError={() => setGraphOpen(false)}>
+          <Suspense fallback={null}>
+            <GraphDrawer docId={id} onClose={() => setGraphOpen(false)} />
+          </Suspense>
+        </ErrorBoundary>
       )}
       {commentSidebarOpen && id && !archived && <CommentSidebar docId={id} />}
       <span role="status" aria-live="polite" className="sr-only" data-testid="edit-mode-announcer">
