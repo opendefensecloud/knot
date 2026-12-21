@@ -51,10 +51,14 @@ describe("knotPasteProps", () => {
     return event;
   }
 
-  function pressPlainPaste(target: BoundEditor) {
+  function pressPaste(target: BoundEditor, opts: { shift: boolean }) {
     target.editor.view.dom.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "v", ...modifier(), shiftKey: true, bubbles: true, cancelable: true }),
+      new KeyboardEvent("keydown", { key: "v", ...modifier(), shiftKey: opts.shift, bubbles: true, cancelable: true }),
     );
+  }
+
+  function pressPlainPaste(target: BoundEditor) {
+    pressPaste(target, { shift: true });
   }
 
   afterEach(() => {
@@ -125,16 +129,33 @@ describe("knotPasteProps", () => {
     expect(notify).toHaveBeenCalledWith("info", "Pasted as Markdown");
   });
 
+  it("an unshifted Mod+V clears a Ctrl+Shift+V that no paste consumed", () => {
+    const target = mount();
+    pressPlainPaste(target);
+    expect(plainPasteRef.current).toBe(true);
+
+    pressPaste(target, { shift: false });
+    expect(plainPasteRef.current).toBe(false);
+
+    pasteText(target, "## Links");
+    expect(notify).toHaveBeenCalledWith("info", "Pasted as Markdown");
+    expect(target.editor.state.doc.firstChild?.type.name).toBe("heading");
+  });
+
   it("a pasted file is uploaded and the paste stops", () => {
     const target = mount();
     const textBefore = target.editor.state.doc.textContent;
     const file = new File(["x"], "a.png", { type: "image/png" });
-    const event = clipboardPasteEvent({ files: [file] });
-    target.editor.view.pasteText("", event);
+    // A browser copying an image gives the file and its HTML: only the
+    // upload may land, or the image would come in twice.
+    const html = "<p>caption</p>";
+    const event = clipboardPasteEvent({ files: [file], html });
+    target.editor.view.pasteHTML(html, event);
 
     expect(uploadAndInsert).toHaveBeenCalledTimes(1);
     expect(uploadAndInsert).toHaveBeenCalledWith([file]);
     expect(event.defaultPrevented).toBe(true);
+    expect(notify).not.toHaveBeenCalled();
     expect(target.editor.state.doc.textContent).toBe(textBefore);
   });
 
@@ -179,6 +200,32 @@ describe("knotPasteProps", () => {
     expect(firstBlock?.textContent).toBe("## Links");
   });
 
+  it("Markdown pasted into an inline code mark stays verbatim", () => {
+    const target = mount();
+    typeText(target.editor.view, "word");
+    placeSelection(target, 1, 5);
+    target.editor.commands.toggleCode();
+    // The caret between "wo" and "rd", inside the code mark.
+    placeSelection(target, 3);
+    expect(target.editor.isActive("code")).toBe(true);
+
+    pasteText(target, "## Links");
+
+    expect(notify).not.toHaveBeenCalled();
+    const paragraph = target.editor.state.doc.firstChild;
+    expect(paragraph?.textContent).toBe("wo## Linksrd");
+    const markNames = new Set<string>();
+    paragraph?.descendants((node) => {
+      for (const mark of node.marks) markNames.add(mark.type.name);
+    });
+    expect([...markNames]).toEqual(["code"]);
+    let uncodedText = "";
+    paragraph?.descendants((node) => {
+      if (node.isText && !node.marks.some((mark) => mark.type.name === "code")) uncodedText += node.text;
+    });
+    expect(uncodedText).toBe("");
+  });
+
   it("with no editor the paste falls through", () => {
     const target = mount({ withoutEditor: true });
     pasteText(target, "## Links");
@@ -187,17 +234,19 @@ describe("knotPasteProps", () => {
     expect(target.editor.state.doc.textContent).toBe("## Links");
   });
 
-  it("Mod+E toggles edit mode, not inline code, and still reaches the window", () => {
+  it("Mod+E is kept from Tiptap's inline-code binding and still bubbles to the window", () => {
     const target = mount();
     typeText(target.editor.view, "word");
     placeSelection(target, 1, 5);
-    const windowListener = vi.fn();
+    // DocPage's edit-mode toggle listens here; it needs the event unprevented.
+    const windowListener = vi.fn((event: KeyboardEvent) => event.defaultPrevented);
     window.addEventListener("keydown", windowListener);
     try {
       const event = new KeyboardEvent("keydown", { key: "e", ...modifier(), bubbles: true, cancelable: true });
       target.editor.view.dom.dispatchEvent(event);
 
       expect(windowListener).toHaveBeenCalledTimes(1);
+      expect(windowListener).toHaveReturnedWith(false);
       expect(event.defaultPrevented).toBe(false);
       expect(target.editor.isActive("code")).toBe(false);
     } finally {
