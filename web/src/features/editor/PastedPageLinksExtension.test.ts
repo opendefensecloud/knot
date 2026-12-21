@@ -1,0 +1,306 @@
+/**
+ * A pasted link to a page of this knot becomes a page link (`knot://doc/<id>`),
+ * so it counts in the page graph. Spec §8: four paste routes, all converging
+ * in one appendTransaction step that runs after Link's paste rule.
+ */
+
+import { afterEach, describe, expect, it } from "vitest";
+import * as Y from "yjs";
+
+import { fragmentXml, mountBoundEditor, type BoundEditor } from "../../test/boundEditor";
+import { linkRuns, pasteEvent, placeSelection, typeText, type LinkRun } from "../../test/editorInput";
+import { markdownToHtml } from "./markdownPaste";
+import { PASTED_PAGE_LINKS_KEY, PASTED_PAGE_LINKS_META } from "./PastedPageLinksExtension";
+
+const ORIGIN = "http://localhost:3000";
+const A = "0b8f2c1e-7a4d-4e1f-9c3b-5d6e7f8a9b0c";
+/** A page that exists but this user cannot read. */
+const B = "6f1d2e3c-4b5a-4968-8776-655443322110";
+const URL_A = `${ORIGIN}/doc/${A}`;
+const URL_B = `${ORIGIN}/doc/${B}`;
+const DOC_A = `knot://doc/${A}`;
+const SHORT_URL = `${ORIGIN}/aB3cdE2`;
+
+const roadmapTitle = (id: string) => (id === A ? "Roadmap" : null);
+
+function mount(
+  opts: { readableDocIds?: ReadonlySet<string> | null; getPageTitle?: (id: string) => string | null } = {},
+): BoundEditor {
+  return mountBoundEditor({
+    readableDocIds: "readableDocIds" in opts ? opts.readableDocIds : new Set([A]),
+    pastedPageLinks: { origin: ORIGIN, getPageTitle: opts.getPageTitle ?? roadmapTitle },
+  });
+}
+
+/** Every paragraph's runs, not only the first one's. */
+function allLinkRuns(bound: BoundEditor): LinkRun[] {
+  const runs: LinkRun[] = [];
+  bound.editor.state.doc.descendants((node) => {
+    if (!node.isText) return true;
+    const link = node.marks.find((mark) => mark.type.name === "link");
+    runs.push({ text: node.text ?? "", href: link ? (link.attrs.href as string) : null });
+    return false;
+  });
+  return runs;
+}
+
+function pressPlainPaste(bound: BoundEditor) {
+  bound.editor.view.dom.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "v", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }),
+  );
+}
+
+function pendingShortLinks(bound: BoundEditor) {
+  return PASTED_PAGE_LINKS_KEY.getState(bound.editor.state)?.pendingShortLinks;
+}
+
+describe("pasted knot URLs", () => {
+  let bound: BoundEditor | null = null;
+
+  afterEach(() => {
+    bound?.destroy();
+    bound = null;
+  });
+
+  it("row 1: a lone /doc URL becomes a page link titled with the page", () => {
+    bound = mount();
+    bound.editor.view.pasteText(URL_A, pasteEvent());
+
+    expect(linkRuns(bound)).toEqual([{ text: "Roadmap", href: DOC_A }]);
+    expect(bound.editor.state.selection.empty).toBe(true);
+    expect(bound.editor.state.selection.from).toBe(1 + "Roadmap".length);
+    typeText(bound.editor.view, " now");
+    expect(linkRuns(bound)).toEqual([
+      { text: "Roadmap", href: DOC_A },
+      { text: " now", href: null },
+    ]);
+    expect(fragmentXml(bound)).toContain(DOC_A);
+  });
+
+  it("row 1: anything after the id still links to the page", () => {
+    bound = mount();
+    bound.editor.view.pasteText(`${URL_A}/permissions`, pasteEvent());
+
+    expect(linkRuns(bound)).toEqual([{ text: "Roadmap", href: DOC_A }]);
+  });
+
+  it("row 1: a page missing from the caches keeps the URL as text", () => {
+    bound = mount({ getPageTitle: () => null });
+    bound.editor.view.pasteText(URL_A, pasteEvent());
+
+    expect(linkRuns(bound)).toEqual([{ text: URL_A, href: DOC_A }]);
+  });
+
+  it("row 1: an empty title shows as Untitled", () => {
+    bound = mount({ getPageTitle: () => "  " });
+    bound.editor.view.pasteText(URL_A, pasteEvent());
+
+    expect(linkRuns(bound)).toEqual([{ text: "Untitled", href: DOC_A }]);
+  });
+
+  it("row 1: a title like README.md is not re-linked", () => {
+    bound = mount({ getPageTitle: () => "README.md" });
+    bound.editor.view.pasteText(URL_A, pasteEvent());
+    typeText(bound.editor.view, " now ");
+
+    expect(linkRuns(bound)).toEqual([
+      { text: "README.md", href: DOC_A },
+      { text: " now ", href: null },
+    ]);
+    expect(fragmentXml(bound)).not.toContain("http://README.md");
+  });
+
+  it("row 2: a URL pasted over selected text links that text to knot://doc/A, caret after", () => {
+    bound = mount();
+    bound.editor.commands.setContent("<p>read the plan</p>");
+    placeSelection(bound, 6, 14); // "the plan"
+    bound.editor.view.pasteText(URL_A, pasteEvent());
+
+    expect(bound.editor.state.selection.empty).toBe(true);
+    typeText(bound.editor.view, " now");
+    expect(linkRuns(bound)).toEqual([
+      { text: "read ", href: null },
+      { text: "the plan", href: DOC_A },
+      { text: " now", href: null },
+    ]);
+  });
+
+  it("row 3: prose with URLs keeps their text; trailing punctuation and brackets stay plain", () => {
+    bound = mount();
+    bound.editor.view.pasteText(`see (${URL_A}).`, pasteEvent());
+
+    expect(linkRuns(bound)).toEqual([
+      { text: "see (", href: null },
+      { text: URL_A, href: DOC_A },
+      { text: ").", href: null },
+    ]);
+  });
+
+  it("row 3: every knot URL on several lines converts, other words untouched", () => {
+    bound = mount();
+    bound.editor.view.pasteText(`one ${URL_A} and https://example.com\ntwo ${URL_A}#notes`, pasteEvent());
+
+    expect(allLinkRuns(bound)).toEqual([
+      { text: "one ", href: null },
+      { text: URL_A, href: DOC_A },
+      { text: " and ", href: null },
+      { text: "https://example.com", href: "https://example.com" },
+      { text: "two ", href: null },
+      { text: `${URL_A}#notes`, href: DOC_A },
+    ]);
+  });
+
+  it("row 4: an HTML anchor whose text is the URL converts, keeping its text", () => {
+    bound = mount();
+    bound.editor.view.pasteHTML(`<a href="${URL_A}">${URL_A}</a>`, pasteEvent());
+
+    expect(linkRuns(bound)).toEqual([{ text: URL_A, href: DOC_A }]);
+  });
+
+  it("row 4: an anchor with other text keeps it", () => {
+    bound = mount();
+    bound.editor.view.pasteHTML(`<p>see <a href="${URL_A}">the plan</a></p>`, pasteEvent());
+
+    expect(linkRuns(bound)).toEqual([
+      { text: "see ", href: null },
+      { text: "the plan", href: DOC_A },
+    ]);
+  });
+
+  it("Markdown route via insertContent with the meta converts", () => {
+    bound = mount();
+    const html = markdownToHtml(`run \`npm i\`, then see [the plan](${URL_A})`);
+    bound.editor.chain().focus().insertContent(html).setMeta(PASTED_PAGE_LINKS_META, true).run();
+
+    expect(allLinkRuns(bound)).toContainEqual({ text: "the plan", href: DOC_A });
+  });
+
+  it("insertContent without the meta is not a paste", () => {
+    bound = mount();
+    bound.editor.chain().focus().insertContent(markdownToHtml(`see [the plan](${URL_A})`)).run();
+
+    expect(allLinkRuns(bound)).toContainEqual({ text: "the plan", href: URL_A });
+  });
+
+  it("unreadable page, other origin, and a null readable set stay ordinary links", () => {
+    bound = mount();
+    bound.editor.view.pasteText(URL_B, pasteEvent());
+    expect(linkRuns(bound)).toEqual([{ text: URL_B, href: URL_B }]);
+    bound.destroy();
+
+    const elsewhere = `https://knot.example/doc/${A}`;
+    bound = mount();
+    bound.editor.view.pasteText(elsewhere, pasteEvent());
+    expect(linkRuns(bound)).toEqual([{ text: elsewhere, href: elsewhere }]);
+    bound.destroy();
+
+    bound = mount({ readableDocIds: null });
+    bound.editor.view.pasteText(URL_A, pasteEvent());
+    expect(linkRuns(bound)).toEqual([{ text: URL_A, href: URL_A }]);
+  });
+
+  it("plain paste (keydown Mod+Shift+V first) stays an ordinary link", () => {
+    bound = mount();
+    pressPlainPaste(bound);
+    bound.editor.view.pasteText(URL_A, pasteEvent());
+
+    expect(linkRuns(bound)).toEqual([{ text: URL_A, href: URL_A }]);
+  });
+
+  it("the plain-paste latch is used up by that paste, even when it converts nothing", () => {
+    bound = mount();
+    pressPlainPaste(bound);
+    bound.editor.view.pasteText("hello ", pasteEvent());
+    bound.editor.view.pasteText(URL_A, pasteEvent());
+
+    expect(linkRuns(bound)).toEqual([
+      { text: "hello ", href: null },
+      { text: "Roadmap", href: DOC_A },
+    ]);
+  });
+
+  it("paste into a code block stays verbatim", () => {
+    bound = mount();
+    bound.editor.commands.setContent("<pre><code>x</code></pre>");
+    placeSelection(bound, 2);
+    bound.editor.view.pasteText(URL_A, pasteEvent());
+
+    expect(bound.editor.state.doc.textContent).toBe(`x${URL_A}`);
+    expect(allLinkRuns(bound).every((run) => run.href === null)).toBe(true);
+  });
+
+  it("paste into inline code stays verbatim", () => {
+    bound = mount();
+    bound.editor.commands.setContent("<p><code>ab</code></p>");
+    placeSelection(bound, 2);
+    bound.editor.view.pasteText(URL_A, pasteEvent());
+
+    expect(bound.editor.state.doc.textContent).toBe(`a${URL_A}b`);
+    expect(allLinkRuns(bound).every((run) => run.href === null)).toBe(true);
+  });
+
+  it("knot://doc links pasted from within knot are untouched", () => {
+    bound = mount({ getPageTitle: () => "Renamed since" });
+    bound.editor.view.pasteHTML(`<a href="${DOC_A}">Roadmap</a>`, pasteEvent());
+
+    expect(linkRuns(bound)).toEqual([{ text: "Roadmap", href: DOC_A }]);
+  });
+
+  it("a peer's mirrored paste writes nothing", () => {
+    bound = mount();
+    const local = bound;
+
+    const peer = new Y.Doc();
+    Y.applyUpdate(peer, Y.encodeStateAsUpdate(local.ydoc));
+    const text = new Y.XmlText();
+    text.insert(0, URL_A, { link: { href: URL_A } });
+    const paragraph = new Y.XmlElement("paragraph");
+    paragraph.insert(0, [text]);
+    const fragment = peer.getXmlFragment("default");
+    fragment.insert(fragment.length, [paragraph]);
+
+    const writes: unknown[] = [];
+    local.ydoc.on("update", (_update: Uint8Array, origin: unknown) => {
+      if (origin !== "remote") writes.push(origin);
+    });
+    Y.applyUpdate(local.ydoc, Y.encodeStateAsUpdate(peer, Y.encodeStateVector(local.ydoc)), "remote");
+
+    expect(allLinkRuns(local)).toContainEqual({ text: URL_A, href: URL_A });
+    expect(writes).toEqual([]);
+    peer.destroy();
+  });
+
+  it("the step's plugin comes after every paste-rule plugin", () => {
+    bound = mount();
+    const plugins = bound.editor.state.plugins;
+    const step = plugins.findIndex((plugin) => plugin.spec.key === PASTED_PAGE_LINKS_KEY);
+    const pasteRules = plugins.flatMap((plugin, index) =>
+      plugin.spec.props?.handleDOMEvents?.paste ? [index] : [],
+    );
+
+    expect(step).toBeGreaterThanOrEqual(0);
+    // link, bold, italic, strike and code each have one.
+    expect(pasteRules.length).toBeGreaterThanOrEqual(5);
+    expect(step).toBeGreaterThan(Math.max(...pasteRules));
+  });
+
+  it("a lone short link is recorded for lookup and stays an ordinary link for now", () => {
+    bound = mount();
+    bound.editor.view.pasteText(SHORT_URL, pasteEvent());
+
+    expect(linkRuns(bound)).toEqual([{ text: SHORT_URL, href: SHORT_URL }]);
+    expect(pendingShortLinks(bound)).toEqual([
+      { code: "aB3cdE2", href: SHORT_URL, text: SHORT_URL, from: 1, to: 1 + SHORT_URL.length, replaceText: true },
+    ]);
+  });
+
+  it("a short link in prose is recorded without replacing its text", () => {
+    bound = mount();
+    bound.editor.view.pasteText(`see ${SHORT_URL} now`, pasteEvent());
+
+    const from = 1 + "see ".length;
+    expect(pendingShortLinks(bound)).toEqual([
+      { code: "aB3cdE2", href: SHORT_URL, text: SHORT_URL, from, to: from + SHORT_URL.length, replaceText: false },
+    ]);
+  });
+});

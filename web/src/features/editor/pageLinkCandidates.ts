@@ -15,7 +15,8 @@ export const PAGE_LINK_LIMIT = 8;
 
 const UNTITLED = "Untitled";
 
-const shownTitle = (title: string) => (title.trim() === "" ? UNTITLED : title);
+/** A page title as a link shows it: an empty one reads "Untitled". */
+export const shownTitle = (title: string) => (title.trim() === "" ? UNTITLED : title);
 
 /** The titles of `page`'s ancestors, root first. Stops at a parent the list
  *  does not have and at a cycle, so bad data never loops. */

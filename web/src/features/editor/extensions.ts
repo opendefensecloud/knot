@@ -35,6 +35,12 @@ import { InternalLinkExtension } from "./InternalLinkExtension";
 import { MentionExtension, type MentionMember } from "./MentionExtension";
 import { DateTimeExtension } from "./DateTimeExtension";
 import { PageLinkExtension, type PageLinkOptions } from "./PageLinkExtension";
+import {
+  DEFAULT_PASTED_PAGE_LINKS,
+  PASTED_PAGE_LINKS_META,
+  PastedPageLinksExtension,
+  type PastedPageLinksOptions,
+} from "./PastedPageLinksExtension";
 import { LineBoundaryKeys } from "./LineBoundaryKeys";
 import {
   KnotTable,
@@ -224,6 +230,10 @@ function localAutolinkOnly(plugin: Plugin): Plugin {
  * `Selection.near` rather than a TextSelection at `to`: after select-all or a
  * table-cell selection, `to` is not inside a textblock, and a caret there
  * made the next keystroke open a new paragraph.
+ *
+ * The caret transaction names the linked range for PastedPageLinksExtension,
+ * which turns a link to a page of this knot into a page link. Nothing else
+ * marks this route as a paste: `setMark` dispatches without `uiEvent`.
  */
 function caretAfterPastedLink(plugin: Plugin): Plugin {
   const handlePaste = plugin.spec.props?.handlePaste;
@@ -235,7 +245,12 @@ function caretAfterPastedLink(plugin: Plugin): Plugin {
       handlePaste: (view, event, slice) => {
         if (!handlePaste.call(plugin, view, event, slice)) return false;
         const { state } = view;
-        view.dispatch(state.tr.setSelection(Selection.near(state.doc.resolve(state.selection.to), -1)));
+        const { from, to } = state.selection;
+        view.dispatch(
+          state.tr
+            .setSelection(Selection.near(state.doc.resolve(to), -1))
+            .setMeta(PASTED_PAGE_LINKS_META, { from, to }),
+        );
         return true;
       },
     },
@@ -387,7 +402,8 @@ export function createSchemaExtensions(opts: {
  *  from `tools/schema.json`: the schema extensions, with collaboration
  *  inserted right after `link` and the comment and suggestion highlights
  *  appended, so the order is the one this editor has always had. History is
- *  disabled because Yjs UndoManager owns undo. */
+ *  disabled because Yjs UndoManager owns undo. The pasted-page-links step
+ *  comes last; it is an editing aid, so the viewer's set does not have it. */
 export function createExtensions(opts: {
   doc: Y.Doc;
   awareness: Awareness;
@@ -397,6 +413,7 @@ export function createExtensions(opts: {
   navigate?: NavigateFunction;
   fetchMembers?: () => Promise<MentionMember[]>;
   pageLinks?: PageLinkOptions;
+  pastedPageLinks?: PastedPageLinksOptions;
 }): AnyExtension[] {
   const content = createSchemaExtensions({
     navigate: opts.navigate,
@@ -429,5 +446,6 @@ export function createExtensions(opts: {
       draft: null,
       onSelect: opts.onSelectSuggestion ?? (() => {}),
     }),
+    PastedPageLinksExtension.configure(opts.pastedPageLinks ?? DEFAULT_PASTED_PAGE_LINKS),
   ];
 }

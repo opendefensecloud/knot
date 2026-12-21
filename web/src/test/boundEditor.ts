@@ -21,6 +21,11 @@ import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 
 import { createExtensions } from "../features/editor/extensions";
+import { setReadableDocIds } from "../features/editor/InternalLinkExtension";
+import {
+  DEFAULT_PASTED_PAGE_LINKS,
+  type PastedPageLinksOptions,
+} from "../features/editor/PastedPageLinksExtension";
 
 export type BoundEditor = {
   editor: Editor;
@@ -55,8 +60,17 @@ export function fragmentXml(bound: BoundEditor): string {
   return (bound.fragment as unknown as { toString(): string }).toString();
 }
 
+/**
+ * `readableDocIds` goes in with `setReadableDocIds`, as KnotEditor does once
+ * its lists load; left out, the set stays unknown (null).
+ */
 export function mountBoundEditor(
-  opts: { user?: { name: string; color: string }; editable?: boolean } = {},
+  opts: {
+    user?: { name: string; color: string };
+    editable?: boolean;
+    pastedPageLinks?: Partial<PastedPageLinksOptions>;
+    readableDocIds?: ReadonlySet<string> | null;
+  } = {},
 ): BoundEditor {
   const ydoc = new Y.Doc();
   const awareness = new Awareness(ydoc);
@@ -70,8 +84,10 @@ export function mountBoundEditor(
       doc: ydoc,
       awareness,
       user: opts.user ?? { name: "Test User", color: "#336699" },
+      pastedPageLinks: { ...DEFAULT_PASTED_PAGE_LINKS, ...opts.pastedPageLinks },
     }),
   });
+  if (opts.readableDocIds !== undefined) setReadableDocIds(editor, opts.readableDocIds);
 
   return {
     editor,
