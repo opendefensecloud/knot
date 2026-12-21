@@ -455,14 +455,45 @@ impl Harness {
     /// A cache that deletes `doc` right after writing its render, and counts
     /// the pages it marks stale.
     fn purging_cache(&mut self, doc: Uuid) -> Arc<PurgingCache> {
+        self.install_purging_cache(Some(doc))
+    }
+
+    /// The real cache, except that it counts the pages it marks stale.
+    fn stale_counting_cache(&mut self) -> Arc<PurgingCache> {
+        self.install_purging_cache(None)
+    }
+
+    fn install_purging_cache(&mut self, purges: Option<Uuid>) -> Arc<PurgingCache> {
         let cache = Arc::new(PurgingCache {
             inner: PgMarkdownCache::new(self.pool().clone()),
             pool: self.pool().clone(),
-            purges: doc,
+            purges,
             marked_stale: AtomicUsize::new(0),
         });
         self.state.markdown_cache = Some(cache.clone());
         cache
+    }
+
+    /// A link store that deletes `doc` right before its first link write
+    /// reaches Postgres, as a purge that lands mid-refresh would.
+    fn purging_links(&mut self, doc: Uuid) -> Arc<PurgingLinks> {
+        let links = Arc::new(PurgingLinks {
+            inner: PgLinkStore::new(self.pool().clone()),
+            pool: self.pool().clone(),
+            purges: doc,
+            gone: AtomicUsize::new(0),
+        });
+        self.state.links = Some(links.clone());
+        links
+    }
+
+    /// Whether `doc`'s row is still in `documents`.
+    async fn page_exists(&self, doc: Uuid) -> bool {
+        sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM documents WHERE id = $1)")
+            .bind(doc)
+            .fetch_one(self.pool())
+            .await
+            .unwrap()
     }
 
     fn start_sweep(&mut self) {
@@ -777,6 +808,57 @@ impl LinkStore for GatedLinks {
     }
 }
 
+/// The link store, except that it deletes one page right before writing its
+/// links, and counts the writes that found their page gone.
+struct PurgingLinks {
+    inner: PgLinkStore,
+    pool: PgPool,
+    purges: Uuid,
+    gone: AtomicUsize,
+}
+
+impl PurgingLinks {
+    /// How many writes reported their page gone so far.
+    fn gone(&self) -> usize {
+        self.gone.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl LinkStore for PurgingLinks {
+    async fn replace_for_doc(
+        &self,
+        workspace_id: Uuid,
+        source_doc_id: Uuid,
+        targets: &[Uuid],
+        seq: IndexSeq,
+    ) -> Result<IndexWrite, LinkStoreError> {
+        if source_doc_id == self.purges {
+            sqlx::query("DELETE FROM documents WHERE id = $1")
+                .bind(source_doc_id)
+                .execute(&self.pool)
+                .await
+                .unwrap();
+        }
+        let written = self
+            .inner
+            .replace_for_doc(workspace_id, source_doc_id, targets, seq)
+            .await;
+        if matches!(written, Ok(IndexWrite::PageGone)) {
+            self.gone.fetch_add(1, Ordering::SeqCst);
+        }
+        written
+    }
+
+    async fn list_for_workspace(
+        &self,
+        workspace_id: Uuid,
+        hidden: &[Uuid],
+    ) -> Result<Vec<(Uuid, Uuid)>, LinkStoreError> {
+        self.inner.list_for_workspace(workspace_id, hidden).await
+    }
+}
+
 /// The markdown cache, except that writing one page's render panics, as a bug
 /// in a writer would.
 struct PanickyCache {
@@ -864,13 +946,14 @@ impl MarkdownCacheStore for PanickyCache {
     }
 }
 
-/// The markdown cache, except that the page `purges` is deleted right after
-/// its render is written, as a purge that lands mid-refresh would, and that
-/// it counts the pages it marks stale.
+/// The markdown cache, except that the page `purges`, if any, is deleted
+/// right after its render is written, as a purge that lands mid-refresh
+/// would, and that it counts the pages it marks stale.
 struct PurgingCache {
     inner: PgMarkdownCache,
     pool: PgPool,
-    purges: Uuid,
+    /// The page whose render write deletes it, if any.
+    purges: Option<Uuid>,
     marked_stale: AtomicUsize,
 }
 
@@ -915,7 +998,7 @@ impl MarkdownCacheStore for PurgingCache {
             .inner
             .put_rendered(doc_id, rendered_at_seq, markdown, renderer_version)
             .await?;
-        if doc_id == self.purges {
+        if Some(doc_id) == self.purges {
             sqlx::query("DELETE FROM documents WHERE id = $1")
                 .bind(doc_id)
                 .execute(&self.pool)
@@ -1538,8 +1621,10 @@ async fn sweep_leaves_a_page_stale_when_its_link_write_fails() {
 }
 
 /// A page deleted after its render was written and before its indexes are
-/// is gone, not a failed write: the refresh writes no links or tasks for it
-/// and marks nothing stale.
+/// is gone, not a failed write: the refresh finds no page to index (the doc
+/// lookup comes back empty) and marks nothing stale. Its links and tasks
+/// would be gone either way (`ON DELETE CASCADE`), so the test checks that
+/// the page really went, and that nothing called it a failure.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_page_deleted_mid_refresh_is_not_marked_stale() {
     let mut h = Harness::new().await;
@@ -1549,13 +1634,41 @@ async fn a_page_deleted_mid_refresh_is_not_marked_stale() {
         .await;
     let cache = h.purging_cache(doc);
 
+    let text = refresh_markdown_and_index(&h.state, doc, None)
+        .await
+        .unwrap();
+
+    assert!(
+        text.contains("one"),
+        "the refresh rendered the page: {text:?}"
+    );
+    assert!(
+        !h.page_exists(doc).await,
+        "the cache did not purge the page"
+    );
+    assert_eq!(cache.marked_stale(), 0);
+}
+
+/// A page purged while its refresh writes its links: the link store finds the
+/// page row gone (`IndexWrite::PageGone`), which is not a failed write, so the
+/// refresh marks nothing stale.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_purged_during_its_link_write_is_not_marked_stale() {
+    let mut h = Harness::new().await;
+    let target = h.empty_page("a").await;
+    let doc = h
+        .page("b", &format!("- [ ] one\n\n[t](knot://doc/{target})\n"))
+        .await;
+    let cache = h.stale_counting_cache();
+    let links = h.purging_links(doc);
+
     refresh_markdown_and_index(&h.state, doc, None)
         .await
         .unwrap();
 
+    assert_eq!(links.gone(), 1, "the link write did not find the page gone");
+    assert!(!h.page_exists(doc).await);
     assert_eq!(cache.marked_stale(), 0);
-    assert!(h.links().await.is_empty());
-    assert!(h.tasks(doc).await.is_empty());
 }
 
 /// A refresh cut off after its link write and before its task write (a

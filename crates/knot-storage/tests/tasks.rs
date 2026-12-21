@@ -634,3 +634,57 @@ async fn a_new_page_write_applies_until_a_refresh_writes() {
     assert_eq!(late_copy, IndexWrite::Skipped);
     assert_eq!(task_texts(&store, doc_id).await, [(0, "edited".to_owned())]);
 }
+
+/// A task write for a page that was purged before it ran, the edit's and the
+/// sweep's alike, reports the page gone instead of failing, and writes
+/// nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_write_for_a_deleted_page_reports_it_gone() {
+    let (pool, store, ws_id, doc_id, user_id) = setup_with_pool().await;
+    sqlx::query("DELETE FROM documents WHERE id = $1")
+        .bind(doc_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let assigned = DocTaskInput {
+        assignee_user_id: Some(user_id),
+        ..open_task(0, "ship it")
+    };
+
+    let edited = store
+        .upsert_for_doc(
+            ws_id,
+            doc_id,
+            std::slice::from_ref(&assigned),
+            TaskWrite::Edit(None),
+            seq(1),
+        )
+        .await
+        .unwrap();
+    let swept = store
+        .sync_for_doc_quiet(ws_id, doc_id, &[assigned], seq(1))
+        .await
+        .unwrap();
+
+    assert_eq!(edited, IndexWrite::PageGone);
+    assert_eq!(swept, IndexWrite::PageGone);
+    let task_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM doc_tasks WHERE doc_id = $1")
+        .bind(doc_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(task_rows, 0);
+    let guard_rows: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM doc_index_seqs WHERE doc_id = $1")
+            .bind(doc_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(guard_rows, 0);
+    let notified: i64 = sqlx::query_scalar("SELECT count(*) FROM notifications WHERE user_id = $1")
+        .bind(user_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(notified, 0);
+}
