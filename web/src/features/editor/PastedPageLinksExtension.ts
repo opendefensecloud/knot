@@ -29,16 +29,27 @@
  * (`<origin>/<code>`) needs a lookup; the step records it in the plugin
  * state (`PendingShortLink`) and leaves the ordinary link for now.
  *
+ * Short links resolve after the paste (`resolvePastedShortLinks`). The
+ * records live for the paste's own dispatch only: the plugin view takes
+ * them once the paste is in the Y.Doc, and the next dispatch clears them.
+ * The view ties each link to Yjs relative positions, since a peer's edit
+ * reaches ProseMirror as a whole-document replace that ProseMirror mapping
+ * cannot follow, looks up each code once, and rewrites the links whose
+ * answer names a page in a transaction of their own.
+ *
  * It writes only for the local user's pastes: a peer's paste arrives as a
  * y-sync change, which carries neither trigger, and a batch of nothing but
  * y-sync changes is skipped outright, as `localAutolinkOnly` does.
  */
 
-import { Extension } from "@tiptap/core";
+import { Extension, type Editor } from "@tiptap/core";
 import type { Mark, MarkType, Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
-import { ySyncPluginKey } from "@tiptap/y-tiptap";
+import type { EditorView } from "@tiptap/pm/view";
+import { ySyncPluginKey, yUndoPluginKey } from "@tiptap/y-tiptap";
+import type * as Y from "yjs";
 
+import { decodeSuggestionRange, encodeSuggestionAnchors } from "../suggestions/anchor";
 import { DOC_HREF_PREFIX } from "./InternalLinkExtension";
 import { parseKnotUrl } from "./knotUrl";
 import { shownTitle } from "./pageLinkCandidates";
@@ -77,8 +88,8 @@ export type PendingShortLink = {
 
 type PastedPageLinksState = { pendingShortLinks: PendingShortLink[] };
 
-/** The plugin, and its state: the short links the latest converting paste
- *  recorded. */
+/** The plugin, and its state: the short links the paste in the current
+ *  dispatch recorded; empty from the next dispatch on. */
 export const PASTED_PAGE_LINKS_KEY = new PluginKey<PastedPageLinksState>("knotPastedPageLinksState");
 
 type PastedPageLinksStorage = { plainNext: boolean };
@@ -90,6 +101,11 @@ declare module "@tiptap/core" {
 }
 
 type Range = { from: number; to: number };
+
+/** Spec §8: any further distinct codes in one paste stay ordinary links. */
+const MAX_SHORT_CODE_LOOKUPS = 20;
+
+const NO_PENDING_SHORT_LINKS: PastedPageLinksState = { pendingShortLinks: [] };
 
 /** Adjacent text with one and the same link mark. */
 type LinkRun = Range & { mark: Mark; marks: readonly Mark[]; text: string };
@@ -149,24 +165,129 @@ function pastedRanges(transactions: readonly Transaction[], oldDoc: ProseMirrorN
   return ranges.filter((range) => range.from < range.to);
 }
 
-/** The link runs touching `range`. */
+/** The link runs inside `range`, clipped to it: linked text next to the
+ *  paste with an equal link is not the paste's to rewrite. */
 function linkRunsIn(doc: ProseMirrorNode, range: Range, link: MarkType): LinkRun[] {
   const runs: LinkRun[] = [];
   doc.nodesBetween(range.from, range.to, (node, pos) => {
     if (!node.isText) return true;
     const mark = link.isInSet(node.marks);
     if (!mark) return false;
-    const text = node.text ?? "";
+    const from = Math.max(pos, range.from);
+    const to = Math.min(pos + node.nodeSize, range.to);
+    const text = (node.text ?? "").slice(from - pos, to - pos);
     const previous = runs[runs.length - 1];
-    if (previous && previous.to === pos && previous.mark.eq(mark)) {
-      previous.to = pos + node.nodeSize;
+    if (previous && previous.to === from && previous.mark.eq(mark)) {
+      previous.to = to;
       previous.text += text;
     } else {
-      runs.push({ from: pos, to: pos + node.nodeSize, mark, marks: node.marks, text });
+      runs.push({ from, to, mark, marks: node.marks, text });
     }
     return false;
   });
   return runs;
+}
+
+/** True when every character of `range` still carries a link to `href`. */
+function linksTo(doc: ProseMirrorNode, range: Range, link: MarkType, href: string): boolean {
+  let linked = range.from < range.to;
+  doc.nodesBetween(range.from, range.to, (node) => {
+    if (!node.isText) return true;
+    if (link.isInSet(node.marks)?.attrs.href !== href) linked = false;
+    return false;
+  });
+  return linked;
+}
+
+/** A pending short link tied to the Y.Doc (see `encodeSuggestionAnchors`). */
+type AnchoredShortLink = PendingShortLink & { start: string; end: string };
+
+/**
+ * Looks up the short links one paste recorded and rewrites each whose code
+ * names a page into a page link. Called once the paste is in the Y.Doc, so
+ * the anchors can be encoded; at most `MAX_SHORT_CODE_LOOKUPS` distinct
+ * codes, one lookup each, all in parallel.
+ */
+function resolvePastedShortLinks(
+  editor: Editor,
+  view: EditorView,
+  ydoc: Y.Doc,
+  pendingShortLinks: readonly PendingShortLink[],
+  options: PastedPageLinksOptions,
+) {
+  const { resolveShortCode } = options;
+  if (!resolveShortCode) return;
+
+  const linksByCode = new Map<string, AnchoredShortLink[]>();
+  for (const pending of pendingShortLinks) {
+    const occurrences = linksByCode.get(pending.code);
+    if (!occurrences && linksByCode.size >= MAX_SHORT_CODE_LOOKUPS) continue;
+    const anchors = encodeSuggestionAnchors(editor, ydoc, pending.from, pending.to);
+    if (!anchors) continue;
+    const anchored = { ...pending, ...anchors };
+    if (occurrences) occurrences.push(anchored);
+    else linksByCode.set(pending.code, [anchored]);
+  }
+
+  for (const [code, occurrences] of linksByCode) {
+    let lookup: Promise<string | null>;
+    try {
+      lookup = resolveShortCode(code);
+    } catch {
+      continue;
+    }
+    lookup.then(
+      (id) => {
+        if (id !== null) rewriteShortLinks(editor, view, ydoc, occurrences, id, options);
+      },
+      () => {
+        // A failed lookup leaves the ordinary link.
+      },
+    );
+  }
+}
+
+/** Points the still-unchanged `occurrences` of one code at page `id`, as
+ *  one undo step of its own. */
+function rewriteShortLinks(
+  editor: Editor,
+  view: EditorView,
+  ydoc: Y.Doc,
+  occurrences: readonly AnchoredShortLink[],
+  id: string,
+  options: PastedPageLinksOptions,
+) {
+  if (view.isDestroyed || editor.isDestroyed) return;
+  const { state } = view;
+  const link = state.schema.marks.link;
+  if (!link) return;
+
+  const tr = state.tr;
+  for (const occurrence of occurrences) {
+    const range = decodeSuggestionRange(editor, ydoc, occurrence.start, occurrence.end);
+    if (range === null || range.anchorLost) continue;
+    if (!linksTo(state.doc, range, link, occurrence.href)) continue;
+    const marks = state.doc.nodeAt(range.from)?.marks ?? [];
+    const mark = link.isInSet(marks);
+    if (!mark) continue;
+    const pageLink = link.create({ ...mark.attrs, href: `${DOC_HREF_PREFIX}${id}` });
+    const from = tr.mapping.map(range.from);
+    const to = tr.mapping.map(range.to);
+    const unchanged = state.doc.textBetween(range.from, range.to, "\n") === occurrence.text;
+    const title = occurrence.replaceText && unchanged ? options.getPageTitle(id) : null;
+    if (title === null) {
+      tr.addMark(from, to, pageLink);
+    } else {
+      tr.replaceWith(from, to, state.schema.text(shownTitle(title), pageLink.addToSet(marks)));
+    }
+  }
+  if (!tr.docChanged) return;
+
+  // The Yjs UndoManager merges changes within 500 ms into one undo step; a
+  // quick answer would make one undo remove the paste with its rewrite.
+  const undoState = yUndoPluginKey.getState(state) as { undoManager?: Y.UndoManager } | undefined;
+  undoState?.undoManager?.stopCapturing();
+  view.dispatch(tr.setMeta("preventAutolink", true));
 }
 
 export const PastedPageLinksExtension = Extension.create<PastedPageLinksOptions, PastedPageLinksStorage>({
@@ -195,10 +316,13 @@ export const PastedPageLinksExtension = Extension.create<PastedPageLinksOptions,
       new Plugin<PastedPageLinksState>({
         key: PASTED_PAGE_LINKS_KEY,
         state: {
-          init: () => ({ pendingShortLinks: [] }),
+          init: () => NO_PENDING_SHORT_LINKS,
           apply: (tr, value) => {
             const recorded = tr.getMeta(PASTED_PAGE_LINKS_KEY) as PastedPageLinksState | undefined;
             if (recorded) return recorded;
+            // A transaction no plugin appended starts a new dispatch: the
+            // plugin view took the records at the end of the last one.
+            if (tr.getMeta("appendedTransaction") === undefined) return NO_PENDING_SHORT_LINKS;
             if (!tr.docChanged || value.pendingShortLinks.length === 0) return value;
             return {
               pendingShortLinks: value.pendingShortLinks.map((pending) => ({
@@ -209,6 +333,20 @@ export const PastedPageLinksExtension = Extension.create<PastedPageLinksOptions,
             };
           },
         },
+        view: () => ({
+          // Runs after the y-sync plugin's view (Collaboration's priority is
+          // higher), so the paste is in the Y.Doc and its links have Yjs
+          // positions. Takes each paste's records once: a later update with
+          // the same state (setProps) finds them unchanged and skips them.
+          update: (view, prevState) => {
+            const pending = PASTED_PAGE_LINKS_KEY.getState(view.state)?.pendingShortLinks ?? [];
+            if (pending.length === 0) return;
+            if (pending === PASTED_PAGE_LINKS_KEY.getState(prevState)?.pendingShortLinks) return;
+            const ydoc = (ySyncPluginKey.getState(view.state) as { doc?: Y.Doc } | undefined)?.doc;
+            if (!ydoc) return;
+            resolvePastedShortLinks(editor, view, ydoc, pending, options);
+          },
+        }),
         props: {
           handleDOMEvents: {
             // KnotEditor latches plain paste too, but clears its latch before

@@ -4,7 +4,8 @@
  * in one appendTransaction step that runs after Link's paste rule.
  */
 
-import { afterEach, describe, expect, it } from "vitest";
+import { ySyncPluginKey } from "@tiptap/y-tiptap";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 
 import { fragmentXml, mountBoundEditor, type BoundEditor } from "../../test/boundEditor";
@@ -24,12 +25,55 @@ const SHORT_URL = `${ORIGIN}/aB3cdE2`;
 const roadmapTitle = (id: string) => (id === A ? "Roadmap" : null);
 
 function mount(
-  opts: { readableDocIds?: ReadonlySet<string> | null; getPageTitle?: (id: string) => string | null } = {},
+  opts: {
+    readableDocIds?: ReadonlySet<string> | null;
+    getPageTitle?: (id: string) => string | null;
+    resolveShortCode?: (code: string) => Promise<string | null>;
+  } = {},
 ): BoundEditor {
   return mountBoundEditor({
     readableDocIds: "readableDocIds" in opts ? opts.readableDocIds : new Set([A]),
-    pastedPageLinks: { origin: ORIGIN, getPageTitle: opts.getPageTitle ?? roadmapTitle },
+    pastedPageLinks: {
+      origin: ORIGIN,
+      getPageTitle: opts.getPageTitle ?? roadmapTitle,
+      resolveShortCode: opts.resolveShortCode ?? null,
+    },
   });
+}
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+/** A `resolveShortCode` whose answers the test hands out: `answer(code, id)`
+ *  settles every lookup of `code`, `fail(code)` rejects them. */
+function controllableLookup() {
+  const waiting = new Map<string, { resolve: (id: string | null) => void; reject: (error: Error) => void }[]>();
+  const resolveShortCode = vi.fn(
+    (code: string) =>
+      new Promise<string | null>((resolve, reject) => {
+        waiting.set(code, [...(waiting.get(code) ?? []), { resolve, reject }]);
+      }),
+  );
+  return {
+    resolveShortCode,
+    answer: (code: string, id: string | null) => waiting.get(code)?.forEach((lookup) => lookup.resolve(id)),
+    fail: (code: string) => waiting.get(code)?.forEach((lookup) => lookup.reject(new Error("offline"))),
+  };
+}
+
+/** Distinct valid short codes (`isShortCode`): five letters, two digits. */
+function shortCode(index: number): string {
+  const digits = "23456789";
+  return `abcde${digits[Math.floor(index / digits.length)]}${digits[index % digits.length]}`;
+}
+
+/** A peer inserts `text` at the start of the page's first paragraph. */
+function peerTypesAtStart(bound: BoundEditor, text: string) {
+  const peer = new Y.Doc();
+  Y.applyUpdate(peer, Y.encodeStateAsUpdate(bound.ydoc));
+  const first = peer.getXmlFragment("default").get(0) as Y.XmlElement;
+  (first.get(0) as Y.XmlText).insert(0, text);
+  Y.applyUpdate(bound.ydoc, Y.encodeStateAsUpdate(peer, Y.encodeStateVector(bound.ydoc)), "remote");
+  peer.destroy();
 }
 
 /** Every paragraph's runs, not only the first one's. */
@@ -328,5 +372,211 @@ describe("pasted knot URLs", () => {
     expect(pendingShortLinks(bound)).toEqual([
       { code: "aB3cdE2", href: SHORT_URL, text: SHORT_URL, from, to: from + SHORT_URL.length, replaceText: false },
     ]);
+  });
+
+  it("a paste that records no short link clears the earlier records", () => {
+    bound = mount();
+    bound.editor.view.pasteText(SHORT_URL, pasteEvent());
+    expect(pendingShortLinks(bound)).toHaveLength(1);
+
+    bound.editor.view.pasteText(" hello", pasteEvent());
+    expect(pendingShortLinks(bound)).toEqual([]);
+  });
+
+  it("an existing ordinary link to the same URL next to the paste stays an https link", () => {
+    bound = mount();
+    bound.editor.commands.setContent(`<p><a href="${URL_A}">the plan</a></p>`);
+    placeSelection(bound, 1 + "the plan".length);
+    bound.editor.view.pasteText(URL_A, pasteEvent());
+
+    expect(linkRuns(bound)).toEqual([
+      { text: "the plan", href: URL_A },
+      { text: "Roadmap", href: DOC_A },
+    ]);
+  });
+
+  it("a y-sync replay that carries the paste trigger writes nothing", () => {
+    bound = mount();
+    const { state } = bound.editor;
+    const link = state.schema.marks.link!.create({ href: URL_A });
+    bound.editor.view.dispatch(
+      state.tr
+        .insert(1, state.schema.text(URL_A, [link]))
+        .setMeta(ySyncPluginKey, { isChangeOrigin: true })
+        .setMeta("uiEvent", "paste"),
+    );
+
+    expect(linkRuns(bound)).toEqual([{ text: URL_A, href: URL_A }]);
+  });
+
+  describe("short links resolve after the paste", () => {
+    const CODE = "aB3cdE2";
+
+    it("a lone short link becomes a page link titled with the page once resolved", async () => {
+      const lookup = controllableLookup();
+      bound = mount({ resolveShortCode: lookup.resolveShortCode });
+      bound.editor.commands.setContent("<p>Plan:</p>");
+      placeSelection(bound, 1 + "Plan:".length);
+      bound.editor.view.pasteText(SHORT_URL, pasteEvent());
+      expect(lookup.resolveShortCode).toHaveBeenCalledWith(CODE);
+      expect(linkRuns(bound)).toEqual([
+        { text: "Plan:", href: null },
+        { text: SHORT_URL, href: SHORT_URL },
+      ]);
+
+      lookup.answer(CODE, A);
+      await tick();
+
+      expect(linkRuns(bound)).toEqual([
+        { text: "Plan:", href: null },
+        { text: "Roadmap", href: DOC_A },
+      ]);
+      expect(fragmentXml(bound)).toContain(DOC_A);
+      // The caret stays after the link, so typing on stays plain.
+      typeText(bound.editor.view, " now");
+      expect(linkRuns(bound)).toEqual([
+        { text: "Plan:", href: null },
+        { text: "Roadmap", href: DOC_A },
+        { text: " now", href: null },
+      ]);
+    });
+
+    it("a failed or null lookup leaves the ordinary link", async () => {
+      const lookup = controllableLookup();
+      bound = mount({ resolveShortCode: lookup.resolveShortCode });
+      bound.editor.view.pasteText(SHORT_URL, pasteEvent());
+      lookup.fail(CODE);
+      await tick();
+      expect(linkRuns(bound)).toEqual([{ text: SHORT_URL, href: SHORT_URL }]);
+      bound.destroy();
+
+      const nullLookup = controllableLookup();
+      bound = mount({ resolveShortCode: nullLookup.resolveShortCode });
+      bound.editor.view.pasteText(SHORT_URL, pasteEvent());
+      nullLookup.answer(CODE, null);
+      await tick();
+      expect(linkRuns(bound)).toEqual([{ text: SHORT_URL, href: SHORT_URL }]);
+    });
+
+    it("the rewrite survives a peer editing elsewhere during the lookup", async () => {
+      const lookup = controllableLookup();
+      bound = mount({ resolveShortCode: lookup.resolveShortCode });
+      bound.editor.commands.setContent("<p>Oben</p><p></p>");
+      placeSelection(bound, 1 + "Oben".length + 2);
+      bound.editor.view.pasteText(SHORT_URL, pasteEvent());
+
+      peerTypesAtStart(bound, "Bob: ");
+      lookup.answer(CODE, A);
+      await tick();
+
+      const { doc } = bound.editor.state;
+      expect(doc.child(0).textContent).toBe("Bob: Oben");
+      expect(doc.child(1).textContent).toBe("Roadmap");
+      expect(allLinkRuns(bound)).toContainEqual({ text: "Roadmap", href: DOC_A });
+    });
+
+    it("text the user edited during the lookup keeps its text, only the href changes", async () => {
+      const lookup = controllableLookup();
+      bound = mount({ resolveShortCode: lookup.resolveShortCode });
+      bound.editor.view.pasteText(SHORT_URL, pasteEvent());
+      // Typed inside the link, so it carries the link too.
+      bound.editor.view.dispatch(bound.editor.state.tr.insertText("X", 1 + "http://".length));
+      const edited = SHORT_URL.replace("http://", "http://X");
+      expect(linkRuns(bound)).toEqual([{ text: edited, href: SHORT_URL }]);
+
+      lookup.answer(CODE, A);
+      await tick();
+
+      expect(linkRuns(bound)).toEqual([{ text: edited, href: DOC_A }]);
+    });
+
+    it("a link the user changed during the lookup is left alone", async () => {
+      const lookup = controllableLookup();
+      bound = mount({ resolveShortCode: lookup.resolveShortCode });
+      bound.editor.view.pasteText(SHORT_URL, pasteEvent());
+      bound.editor
+        .chain()
+        .setTextSelection({ from: 1, to: 1 + SHORT_URL.length })
+        .setLink({ href: "https://example.com" })
+        .run();
+
+      lookup.answer(CODE, A);
+      await tick();
+
+      expect(linkRuns(bound)).toEqual([{ text: SHORT_URL, href: "https://example.com" }]);
+    });
+
+    it("two undos: the first restores the pasted URL, the second removes the paste, even when the lookup answers at once", async () => {
+      bound = mount({ resolveShortCode: () => Promise.resolve(A) });
+      bound.editor.view.pasteText(SHORT_URL, pasteEvent());
+      await tick();
+      expect(linkRuns(bound)).toEqual([{ text: "Roadmap", href: DOC_A }]);
+
+      bound.editor.commands.undo();
+      expect(linkRuns(bound)).toEqual([{ text: SHORT_URL, href: SHORT_URL }]);
+
+      bound.editor.commands.undo();
+      expect(bound.editor.state.doc.textContent).toBe("");
+    });
+
+    it("21 distinct codes: 20 lookups, the 21st stays an ordinary link", async () => {
+      const resolveShortCode = vi.fn(() => Promise.resolve(A));
+      bound = mount({ resolveShortCode });
+      const urls = Array.from({ length: 21 }, (_, index) => `${ORIGIN}/${shortCode(index)}`);
+      bound.editor.view.pasteText(urls.join(" "), pasteEvent());
+      await tick();
+
+      expect(resolveShortCode).toHaveBeenCalledTimes(20);
+      expect(resolveShortCode).not.toHaveBeenCalledWith(shortCode(20));
+      const links = allLinkRuns(bound).filter((run) => run.href !== null);
+      expect(links.slice(0, 20)).toEqual(urls.slice(0, 20).map((url) => ({ text: url, href: DOC_A })));
+      expect(links[20]).toEqual({ text: urls[20], href: urls[20] });
+    });
+
+    it("the same code twice: one lookup, both converted", async () => {
+      const lookup = controllableLookup();
+      bound = mount({ resolveShortCode: lookup.resolveShortCode });
+      bound.editor.view.pasteText(`${SHORT_URL} and ${SHORT_URL}`, pasteEvent());
+      expect(lookup.resolveShortCode).toHaveBeenCalledTimes(1);
+
+      lookup.answer(CODE, A);
+      await tick();
+
+      expect(linkRuns(bound)).toEqual([
+        { text: SHORT_URL, href: DOC_A },
+        { text: " and ", href: null },
+        { text: SHORT_URL, href: DOC_A },
+      ]);
+    });
+
+    it("destroying the editor before the lookup resolves writes nothing", async () => {
+      const lookup = controllableLookup();
+      bound = mount({ resolveShortCode: lookup.resolveShortCode });
+      bound.editor.view.pasteText(SHORT_URL, pasteEvent());
+      const writes: unknown[] = [];
+      bound.ydoc.on("update", (_update: Uint8Array, origin: unknown) => writes.push(origin));
+      const dispatch = vi.spyOn(bound.editor.view, "dispatch");
+
+      bound.editor.destroy();
+      lookup.answer(CODE, A);
+      await tick();
+
+      expect(writes).toEqual([]);
+      expect(dispatch).not.toHaveBeenCalled();
+    });
+
+    it("a link at the page's first character converts", async () => {
+      const lookup = controllableLookup();
+      bound = mount({ resolveShortCode: lookup.resolveShortCode });
+      bound.editor.view.pasteText(`${SHORT_URL} is the plan`, pasteEvent());
+
+      lookup.answer(CODE, A);
+      await tick();
+
+      expect(linkRuns(bound)).toEqual([
+        { text: SHORT_URL, href: DOC_A },
+        { text: " is the plan", href: null },
+      ]);
+    });
   });
 });
