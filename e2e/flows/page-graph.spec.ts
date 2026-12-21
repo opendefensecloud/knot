@@ -2,6 +2,9 @@
  * e2e: the page graph. A link made with `[[` shows on the workspace map
  * (`/graph`), and the per-page drawer moves from page to page along the
  * links while staying open, then hands over to the map centred on the page.
+ * A link written as a page's address, or as a short link, counts in the graph
+ * too, and a bare address shows in the editor as a pill with the page's title
+ * that opens the page in the same tab.
  *
  * The branch adds a migration (doc_links), so run it locally against a
  * per-run database (KNOT_E2E_DB, see support/reset.ts), not the shared
@@ -91,4 +94,74 @@ test("drawer navigates and stays open", async ({ page }) => {
   // page it names is the one selected.
   await page.waitForURL(/\/graph/);
   await expect(page.getByTestId("graph-selection-title")).toHaveText("Alpha");
+});
+
+test("a page address written before page links shows as a titled pill and counts in the graph", async ({
+  page,
+}) => {
+  await setupOwner(page);
+  const { Alpha, Beta } = await seedPages(page.request, [{ title: "Alpha" }, { title: "Beta" }]);
+  const origin = new URL(page.url()).origin;
+  const address = `${origin}/doc/${Beta}`;
+  // A bare address, its text the address itself, as a paste made before
+  // page links (or an agent) leaves it.
+  const res = await page.request.post(`/api/docs/${Alpha}/markdown?mode=replace`, {
+    headers: { ...(await writeHeaders(page.request)), "Content-Type": "text/markdown" },
+    data: `See [${address}](${address})\n`,
+  });
+  expect(res.status()).toBe(204);
+  await expect.poll(() => graphHasLink(page, Alpha, Beta), { timeout: 15_000 }).toBe(true);
+
+  await openPage(page, Alpha);
+  const editor = page.locator("[data-testid='editor-host'] .ProseMirror");
+  const title = editor.locator(".knot-page-title");
+  // The title comes from the doc list, which loads alongside the page.
+  await expect(title).toHaveText("Beta", { timeout: 10_000 });
+  await expect(editor.locator(".knot-page-url-hidden")).toBeHidden();
+
+  // Edit mode (the suite's default).
+  await title.click();
+  await page.waitForURL(`**/doc/${Beta}`);
+
+  // View mode: the editor is not contenteditable, so the browser would
+  // follow the link's target="_blank" itself unless the editor cancels it.
+  await openPage(page, Alpha);
+  const toggle = page.getByTestId("toggle-edit-mode");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect(title).toHaveText("Beta");
+  // Playwright registers a popup asynchronously, so wait for one rather
+  // than count the context's pages right after the click.
+  const newTab = page
+    .context()
+    .waitForEvent("page", { timeout: 2_000 })
+    .catch(() => null);
+  await title.click();
+  await page.waitForURL(`**/doc/${Beta}`);
+  expect(await newTab).toBeNull();
+});
+
+test("a short link counts in the graph and stays an ordinary link", async ({ page }) => {
+  await setupOwner(page);
+  const { Alpha, Beta } = await seedPages(page.request, [{ title: "Alpha" }, { title: "Beta" }]);
+  // The stack's KNOT_BASE_URL makes the short link absolute, on the
+  // instance's origin, which is where the server reads short codes.
+  const shortLinkRes = await page.request.post(`/api/docs/${Beta}/short-link`, {
+    headers: await writeHeaders(page.request),
+  });
+  expect(shortLinkRes.status()).toBe(200);
+  const { url } = (await shortLinkRes.json()) as { url: string };
+
+  const res = await page.request.post(`/api/docs/${Alpha}/markdown?mode=replace`, {
+    headers: { ...(await writeHeaders(page.request)), "Content-Type": "text/markdown" },
+    data: `[${url}](${url})\n`,
+  });
+  expect(res.status()).toBe(204);
+  await expect.poll(() => graphHasLink(page, Alpha, Beta), { timeout: 15_000 }).toBe(true);
+
+  await openPage(page, Alpha);
+  const editor = page.locator("[data-testid='editor-host'] .ProseMirror");
+  const link = editor.locator(`a[href="${url}"]`);
+  await expect(link).toHaveText(url);
+  await expect(link.locator(".knot-internal-link")).toHaveCount(0);
 });

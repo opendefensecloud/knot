@@ -31,10 +31,17 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
 - The graph fills in over the minutes after the upgrade, while existing
   pages are re-indexed in the background: about 3 minutes per 1,000
   pages. Until a page has been re-indexed, its links are missing from the
-  graph.
-- Links to knot pages pasted before the upgrade stay ordinary links and
-  don't count in the graph. Linking the page again with `[[`, or pasting
-  the link again, makes it a page link.
+  graph. From 0.14.0 this is one pass. An instance built from `main` after
+  the page graph landed re-indexes every page once more, which adds the
+  links written as addresses.
+- Links to knot pages written as web addresses count in the graph too:
+  links pasted before the upgrade, links copied out of DOCX or ODT
+  exports, and links agents wrote. That covers `/doc/…` addresses, under
+  any host name, and short links under the instance's base URL (`baseUrl`
+  in the Helm chart, `KNOT_BASE_URL`). The editor shows a `/doc/…` address
+  on the host you are using as a page link, with the page's title in place
+  of the address when the link's text is the address itself. The page's
+  content doesn't change. Short links keep looking like ordinary links.
 - Markdown exports and imports over HTTP (`GET` and `POST
   /api/docs/{id}/markdown`, which MCP `read_page` and `append_to_page`
   use, and workspace import) now finish their re-indexing in the
@@ -70,7 +77,7 @@ so this log can be regenerated from history (e.g. with `git-cliff`).
   Nothing has to be marked for re-indexing. Upgrading again creates
   `doc_index_seqs` empty, so the background pass re-indexes every page
   once, as on the first upgrade. 0.14.0 keeps serving the cached Markdown
-  this release wrote: renderer version 3 writes the same Markdown as
+  this release wrote: renderer version 4 writes the same Markdown as
   0.14.0's version 2 and only adds the link index. The `DROP`s lock
   `documents` and `workspaces` (`ACCESS EXCLUSIVE`, which dropping the
   tables' foreign keys needs) until the `COMMIT`. All page loads and page

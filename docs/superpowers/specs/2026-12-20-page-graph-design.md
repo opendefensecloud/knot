@@ -46,9 +46,13 @@ the same reason.
 ## Non-goals (this change)
 
 - **Converting links pasted before this change.** They stay ordinary web
-  links and stay out of the graph; re-pasting one converts it.
-- Converting a knot URL that is **typed** (autolinked) rather than pasted,
-  or links to another knot instance.
+  links in the page's content. *Revised 2026-12-21*
+  (`2026-12-21-page-graph-followups-design.md` §3): they count in the
+  graph, and the editor shows same-host `/doc/…` addresses as page pills.
+- Converting a knot URL that is **typed** (autolinked) rather than pasted.
+  *Since 2026-12-21* such a link counts in the graph and shows as a pill
+  like any `/doc/…` address; it is still not converted. Links to another
+  knot instance stay out.
 
 - **A "Linked from" list on the page.** The link index makes it cheap, and
   it is the natural follow-up, but it is a separate change.
