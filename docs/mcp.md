@@ -73,13 +73,15 @@ the key's scopes and pages, rate limits and quotas.
 ## Get an agent to use it
 
 knot tells connected agents to search before a task, to write down what others
-will need, and to link pages as `[Title](knot://doc/<id>)`. Agents follow this more reliably when your own instructions
-say it too, for example in `CLAUDE.md`:
+will need, and to link pages as `[Title](knot://doc/<id>)`. Agents follow this
+more reliably when your own instructions say it too, for example in
+`CLAUDE.md`:
 
 ```markdown
 knot is our shared memory. Search it before you start a task. When you learn
 something the next person will need (a decision and its reason, a fix, a
 how-to), add it to the page that covers it, or create one under "Notes".
+Link pages as [Title](knot://doc/<id>), not by their web address.
 ```
 
 An agent reads pages that others wrote. Someone who can edit a page can
