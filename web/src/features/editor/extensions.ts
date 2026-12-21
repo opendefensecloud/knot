@@ -353,6 +353,10 @@ export function createSchemaExtensions(opts: {
   fetchMembers?: () => Promise<MentionMember[]>;
   pageLinks?: PageLinkOptions;
   viewer?: boolean;
+  /** The instance's own origin, for links to its pages written as addresses. */
+  origin?: string;
+  /** A page's title from the client's caches; bare page addresses show it. */
+  getPageTitle?: (id: string) => string | null;
 }): AnyExtension[] {
   const viewer = opts.viewer === true;
   return [
@@ -380,7 +384,11 @@ export function createSchemaExtensions(opts: {
     TableOfContents,
     HeadingAnchors,
     viewer ? TaskListExtension.configure({ readOnly: true }) : TaskListExtension,
-    InternalLinkExtension.configure({ navigate: opts.navigate ?? null }),
+    InternalLinkExtension.configure({
+      navigate: opts.navigate ?? null,
+      origin: opts.origin ?? window.location.origin,
+      getPageTitle: opts.getPageTitle ?? null,
+    }),
     MentionExtension.configure({
       fetchMembers: opts.fetchMembers ?? (() => Promise.resolve([])),
     }),
@@ -420,6 +428,8 @@ export function createExtensions(opts: {
     navigate: opts.navigate,
     fetchMembers: opts.fetchMembers,
     pageLinks: opts.pageLinks,
+    origin: opts.pastedPageLinks.origin,
+    getPageTitle: opts.pastedPageLinks.getPageTitle,
   });
   const afterLink = content.findIndex((e) => e.name === "link") + 1;
   return [

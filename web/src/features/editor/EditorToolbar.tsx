@@ -34,6 +34,7 @@ import { notifyFailure } from "../../lib/limitErrors";
 import { useUi } from "../../stores/ui";
 import { SCOPE_TOOLTIP, suggestionScope } from "../suggestions/scope";
 import { CALLOUT_ICON, CALLOUT_KINDS, CALLOUT_LABEL, calloutKind } from "./callouts";
+import { RESTRICTED_PAGE_TITLE } from "./pageLinkCandidates";
 import { TableMenu } from "./TableMenu";
 import { ToolbarMenu } from "./ToolbarMenu";
 import { applyLinkUrl, toolbarLinkState } from "./toolbarLink";
@@ -470,7 +471,7 @@ export function EditorToolbar({
                             // Otherwise wrap the current selection.
                             const { from, to } = editor.state.selection;
                             if (from === to) {
-                              const text = d.within_restricted ? "Restricted page" : d.title || "Untitled";
+                              const text = d.within_restricted ? RESTRICTED_PAGE_TITLE : d.title || "Untitled";
                               c()
                                 .insertContent({
                                   type: "text",

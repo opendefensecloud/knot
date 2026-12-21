@@ -30,6 +30,7 @@ import { DEFAULT_PASTED_PAGE_LINKS } from "./PastedPageLinksExtension";
 const DOC = "knot://doc/0b8f1c1e-2c1a-4c55-9a39-2f0e6f7f0a11";
 const USER = "knot://user/5d6c7b8a-1111-4222-8333-944455556666";
 const TIME = "knot://time/2026-11-02T09:00:00.000Z";
+const ID = DOC.slice("knot://doc/".length);
 
 function withLink(bound: BoundEditor, href: string) {
   bound.editor.commands.setContent({
@@ -138,13 +139,14 @@ describe("clicking internal links", () => {
     editor = null;
   });
 
-  /** mountBoundEditor has no `navigate`, which the doc-link click needs. */
-  function mount(navigate: (to: string) => void): Editor {
+  /** mountBoundEditor has no `navigate`, which the doc-link click needs.
+   *  Without `getPageTitle` no title pill renders. */
+  function mount(navigate: (to: string) => void, getPageTitle?: (id: string) => string | null): Editor {
     const doc = new Y.Doc();
     return new Editor({
       element: document.createElement("div"),
       extensions: createExtensions({
-        pastedPageLinks: DEFAULT_PASTED_PAGE_LINKS,
+        pastedPageLinks: getPageTitle ? { ...DEFAULT_PASTED_PAGE_LINKS, getPageTitle } : DEFAULT_PASTED_PAGE_LINKS,
         doc,
         awareness: new Awareness(doc),
         user: { name: "t", color: "#336699" },
@@ -214,6 +216,67 @@ describe("clicking internal links", () => {
 
     expect(clickOn(editor.view, target, 3, init)).toBe(false);
     expect(editor.storage.knotDateTime.popup?.isOpen()).toBe(false);
+  });
+
+  it("navigates in-app for a same-origin page address, keeping its path", () => {
+    const navigate = vi.fn();
+    editor = mount(navigate);
+    editor.commands.setContent(linkParagraph("the permissions", `${window.location.origin}/doc/${ID}/permissions#x`));
+    const target = editor.view.dom.querySelector("a")?.firstElementChild ?? editor.view.dom;
+
+    expect(clickOn(editor.view, target, 3)).toBe(true);
+    expect(navigate).toHaveBeenCalledWith(`/doc/${ID}/permissions#x`);
+  });
+
+  it("clicking the title of a bare address navigates to the page", () => {
+    const navigate = vi.fn();
+    editor = mount(navigate, () => "Roadmap");
+    const address = `${window.location.origin}/doc/${ID}`;
+    editor.commands.setContent(linkParagraph(address, address));
+    const title = editor.view.dom.querySelector(".knot-page-title");
+    expect(title).not.toBeNull();
+
+    expect(clickOn(editor.view, title!, 1)).toBe(true);
+    expect(navigate).toHaveBeenCalledWith(`/doc/${ID}`);
+  });
+
+  it.each([`https://other.example/doc/${ID}`, `${window.location.origin}/aB3cdE2`])(
+    "leaves other origins' addresses and short links to the browser: %s",
+    (href) => {
+      const navigate = vi.fn();
+      editor = mount(navigate);
+      editor.commands.setContent(linkParagraph("elsewhere", href));
+      const anchor = editor.view.dom.querySelector("a");
+      expect(anchor).not.toBeNull();
+
+      expect(clickOn(editor.view, anchor!, 3)).toBe(false);
+      expect(navigate).not.toHaveBeenCalled();
+    },
+  );
+
+  it("cancels the browser's own click on a page address, so view mode opens no tab", () => {
+    editor = mount(vi.fn(), () => "Roadmap");
+    editor.setEditable(false);
+    const address = `${window.location.origin}/doc/${ID}`;
+    const nativeClick = (target: Element, init: MouseEventInit = {}) => {
+      const event = new MouseEvent("click", { button: 0, bubbles: true, cancelable: true, ...init });
+      target.dispatchEvent(event);
+      return event;
+    };
+
+    editor.commands.setContent(linkParagraph(address, address));
+    const title = editor.view.dom.querySelector(".knot-page-title");
+    expect(title).not.toBeNull();
+    expect(nativeClick(title!).defaultPrevented).toBe(true);
+
+    const pageAnchor = editor.view.dom.querySelector("a");
+    expect(pageAnchor).not.toBeNull();
+    expect(nativeClick(pageAnchor!, { ctrlKey: true }).defaultPrevented).toBe(false);
+
+    editor.commands.setContent(linkParagraph("elsewhere", `https://other.example/doc/${ID}`));
+    const foreignAnchor = editor.view.dom.querySelector("a");
+    expect(foreignAnchor).not.toBeNull();
+    expect(nativeClick(foreignAnchor!).defaultPrevented).toBe(false);
   });
 });
 

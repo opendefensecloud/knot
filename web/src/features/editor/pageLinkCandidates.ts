@@ -18,6 +18,9 @@ const UNTITLED = "Untitled";
 /** A page title as a link shows it: an empty one reads "Untitled". */
 export const shownTitle = (title: string) => (title.trim() === "" ? UNTITLED : title);
 
+/** What a link to a page the reader can't open is called (the toolbar's doc picker, the editor's pills). */
+export const RESTRICTED_PAGE_TITLE = "Restricted page";
+
 /** The titles of `page`'s ancestors, root first. Stops at a parent the list
  *  does not have and at a cycle, so bad data never loops. */
 function ancestorPath(page: PageLinkPage, byId: ReadonlyMap<string, PageLinkPage>): string[] {
